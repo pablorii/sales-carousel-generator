@@ -68,6 +68,7 @@ const PROSPECT_GROUPS = {
 (function init() {
   Store.recoverInterrupted();
   removeDemoCompanies();
+  loadShowcaseOnce();
 
   const savedEngine = localStorage.getItem(ENGINE_STORAGE);
   if (ENGINES[savedEngine]) document.querySelector(`input[name="engine"][value="${savedEngine}"]`).checked = true;
@@ -191,6 +192,8 @@ function render() {
 
   $('company-name').textContent = company.ficha.nombre;
   $('company-summary').textContent = [company.ficha.ubicacion, company.ficha.resumen].filter(Boolean).join(' · ');
+  $('company-notice').textContent = company.aviso || '';
+  $('company-notice').classList.toggle('hidden', !company.aviso);
   fichaCard.innerHTML = fichaHTML(company);
   bindBrandEditor(company);
   fichaCard.classList.add('hidden');
@@ -221,7 +224,7 @@ function renderCompanyList() {
     const li = document.createElement('li');
     const btn = document.createElement('button');
     btn.className = 'company-item' + (active && c.id === active.id && !showNewCompany ? ' active' : '');
-    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.demo ? ' <em class="demo-tag">demo</em>' : ''}</span>${pending ? `<span class="count">${pending}</span>` : ''}`;
+    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.showcase ? ' <em class="demo-tag">ejemplo real</em>' : ''}</span>${pending ? `<span class="count">${pending}</span>` : ''}`;
     btn.addEventListener('click', () => { showNewCompany = false; Store.setActive(c.id); hideError(); render(); });
     li.appendChild(btn);
     companyList.appendChild(li);

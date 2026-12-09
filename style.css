@@ -681,3 +681,4 @@ main.studio { grid-template-columns: 280px 1fr; align-items: start; }
 .slide-brand { position: absolute; bottom: 1rem; left: 1.4rem; display: flex; align-items: center; gap: 0.4rem; font-family: var(--hfont, inherit); font-weight: 700; font-size: 0.72rem; color: var(--faint, rgba(255,255,255,0.4)); }
 .slide-brand img { width: 18px; height: 18px; border-radius: 4px; }
 .ficha-logo { width: 20px; height: 20px; border-radius: 4px; vertical-align: middle; margin-right: 0.4rem; }
+.company-notice { margin-top: 0.4rem; font-size: 0.78rem; color: #d9b86a; }
