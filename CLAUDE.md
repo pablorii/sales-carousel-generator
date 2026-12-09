@@ -17,7 +17,7 @@ The agent runs on one of two engines, chosen in the sidebar and called directly 
 - **Gemini (default, free tier of Google AI Studio)** — `gemini-3.8-flash` writes; `gemini-2.5-flash-lite` with `google_search` + `url_context` does the web steps (its free tier includes 500 grounded requests/day). Key in `localStorage` `scg_gemini_key`. If the model rejects `url_context`, the call is retried with search only.
 - **Claude (paid)** — `claude-opus-5-5` with server-side `web_fetch` / `web_search`. Needs the header `anthropic-dangerous-direct-browser-access: true`. Key in `scg_api_key`.
 
-Without a key the agent buttons are disabled and a demo company with sample pieces is shown.
+Without a key the agent buttons are disabled. There are no fictional companies: every company is a real one, researched from its name (old demo companies are removed on load).
 
 ## What it is
 
@@ -34,15 +34,15 @@ No framework, no dependencies, no build. Scripts load in this order:
   - `runWebAgent()` — shared loop for the web-tool calls (research and prospecting).
   - `findProspects()` / `writeOutreach()` — B2B prospects (only published contact data, deduped against the company's list) and the first email to each.
   - `writePiece()` — writes a piece as JSON Lines so slides render while streaming, then `{caption, hashtags}`; also used for revisions (`revision: { instrucciones, anterior }`). Output is sanitized in `sanitizeSlide`: only `<em>` survives. For reels each slide is a scene (tag = timing, headline = on-screen text, body = voice/action).
-- **`export.js`** — draws slides on canvas (1080×1350, or 1080×1920 for stories) and writes PDF or ZIP files by hand.
-- **`script.js`** — UI: sidebar of companies, workspace with ficha, calendar/single-piece orders, tabs (calendar, pending, approved, discarded), piece cards with their own carousel, reel script download, demo company seed.
+- **`export.js`** — `brandPalette(ficha)` turns the company's colours and lettering into per-theme slide colours (used by the preview as CSS variables and by the canvas), plus the logo from its web's favicon; draws slides on canvas (1080×1350, or 1080×1920 for stories) and writes PDF or ZIP files by hand.
+- **`script.js`** — UI: sidebar of companies, workspace with ficha, calendar/single-piece orders, tabs (calendar, pending, approved, discarded), piece cards with their own carousel, reel script download, brand editor (colours and lettering) in the ficha.
 - **`dashboard/`** — separate public page with the weekly prospecting metrics read from a published Google Sheet CSV.
 - **`style.css`** — all styles. Slide themes are data-attribute-driven (`data-theme="hook|problem|solution|feature|proof|cta|default"`).
 
 ## Data model
 
 ```js
-company = { id, demo?, fuente, redes: ["instagram","tiktok","linkedin"], ficha: { nombre, sector, ubicacion, resumen, tono, publicos[], productos[], datos[], temas[], fuentes[] } }
+company = { id, demo?, fuente, redes: ["instagram","tiktok","linkedin"], ficha: { nombre, sector, ubicacion, web, redes_sociales[], resumen, historia, tono, expresiones[], evitar[], diferencias[], nombres[], publicos[], productos[], ofertas[], datos[], temas[], marca: { colores[3 hex]|null, letra: "clasica"|"moderna"|"artesanal"|null }, fuentes[] } }
 piece   = { id, companyId, formato: "carousel"|"post"|"story"|"reel", red: "instagram"|"tiktok"|"linkedin", fecha, hora, motivoHora, campana,
             status: "writing"|"draft"|"approved"|"published"|"discarded",
             tema, objetivo, angulo, estructura[], slides[], caption, hashtags[], history[] }
@@ -52,6 +52,8 @@ slide   = { theme, tag, headline /* may contain <em> */, body|null, bullets[]|nu
 ```
 
 ## Key constraints
+
+- Content must be specific to the real company: prompts apply a "competitor test" (a sentence that would fit any rival is rewritten with a name, place, person, figure, offer or expression from the ficha).
 
 - Keep `anthropic-dangerous-direct-browser-access: true` on every browser fetch to the Anthropic API; without it the API rejects cross-origin requests.
 - The default must stay free: Gemini free tier, no backend, no paid services.

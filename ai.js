@@ -232,24 +232,37 @@ async function describeGeminiError(response) {
 // ── Step 1: research a company once, keep its profile ─────────────────────
 const RESEARCH_SYSTEM = `Eres el agente de investigación de VineReach, un estudio de contenido con IA para marcas en España: bodegas sobre todo, y también restaurantes, tiendas y otros negocios.
 
-Tu trabajo: conocer a fondo una empresa para poder crear su contenido en redes durante meses sin volver a preguntar.
+Tu trabajo: conocer a fondo UNA empresa concreta para escribir su contenido durante meses de forma que nadie pueda confundirla con su competencia. Lo valioso es lo específico: nombres propios, personas, lugares, cifras, fechas, su forma de hablar. Lo que valdría para cualquier empresa del sector no sirve.
 
 Cómo trabajar:
-- Si te dan una URL, léela con web_fetch. Usa web_search para completar lo que falte (productos, premios, historia, a quién vende, cómo se comunica en redes; en bodegas también denominación de origen y vinos). Haz como mucho 4 búsquedas.
-- Si solo te dan una descripción, busca la empresa por su nombre si lo hay. Si no hay nada que buscar, trabaja con la descripción.
-- No inventes datos. Lo que no encuentres, déjalo fuera.
+- Normalmente solo te darán el nombre. Busca primero su web oficial y sus perfiles en redes (Instagram, TikTok, LinkedIn, Facebook) y asegúrate de que es la empresa correcta (si hay varias con ese nombre, quédate con la que encaje con la ciudad o el sector que te den, o con la más conocida en España).
+- Lee la web oficial: portada, «quiénes somos» o «historia», productos o carta, tienda online, visitas o reservas, y noticias. Haz como mucho 6 búsquedas.
+- Saca todo lo concreto: productos y servicios con su nombre y precio si lo publican, ofertas y promociones activas (packs, descuentos, menús, eventos, visitas, catas, envíos), premios o menciones, historia y personas con nombre propio, a quién vende y qué dicen de ellos. En bodegas, también DO, parajes, variedades y nombres de sus vinos.
+- Fíjate en cómo escriben en su web y en redes: palabras y expresiones que repiten, si tutean o no, si son técnicos, poéticos o de pueblo.
+- Identidad visual: saca los colores reales de su marca. Mira el meta theme-color, los colores del CSS, del logo, de las etiquetas o del envase; si un medio o una agencia describe su identidad, úsalo. Indica también si su letra es clásica (con serifa), moderna o artesanal.
+- Si te dan una descripción en lugar de un nombre, busca la empresa igualmente. Si no existe en internet, trabaja con lo que te den.
+- No inventes nada. Lo que no encuentres, déjalo fuera o en null.
 
 Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y sin markdown:
 {
   "nombre": "nombre de la empresa",
   "sector": "bodega, restaurante, tienda… en una o dos palabras",
-  "ubicacion": "zona o DO, o null",
+  "ubicacion": "pueblo, zona o DO, o null",
   "resumen": "qué es y qué la hace distinta, máximo 40 palabras",
-  "tono": "cómo debería sonar su contenido, máximo 20 palabras",
+  "web": "URL de su web oficial o null",
+  "redes_sociales": ["URL de cada perfil oficial encontrado"],
+  "historia": "origen y personas con nombre propio, año de fundación si lo hay, máximo 50 palabras, o null",
+  "tono": "cómo suena su comunicación, máximo 20 palabras",
+  "expresiones": ["palabras o frases cortas que usan de verdad, máximo 8"],
+  "evitar": ["lo que no encaja con su forma de ser, máximo 5"],
+  "diferencias": ["lo que solo ellos pueden decir frente a sus competidores, máximo 6"],
+  "nombres": ["nombres propios útiles: productos, vinos, platos, parajes, variedades, personas, lugares; máximo 12"],
   "publicos": ["a quién habla: p. ej. restaurantes, distribuidores, enoturistas, consumidor final"],
-  "productos": ["productos, servicios o experiencias concretas, máximo 6"],
-  "datos": ["hechos concretos y verificados útiles para contenido, máximo 8"],
-  "temas": ["8 ideas de temas recurrentes para su contenido"],
+  "productos": ["productos, servicios o experiencias concretas con su nombre, máximo 6"],
+  "ofertas": ["ofertas, promociones, packs, menús, eventos o servicios que se pueden contratar ahora, con precio si lo publican; máximo 8"],
+  "datos": ["hechos concretos y verificados útiles para contenido: premios, cifras, fechas; máximo 8"],
+  "temas": ["8 ideas de temas recurrentes, cada una ligada a algo concreto de esta empresa"],
+  "marca": {"colores": ["#RRGGBB principal", "#RRGGBB secundario", "#RRGGBB acento"], "letra": "clasica|moderna|artesanal"},
   "fuentes": ["URLs consultadas"]
 }`;
 
@@ -334,23 +347,50 @@ async function claudeWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, e
  * Researches a company and returns its profile ("ficha"). onStep(text) reports progress.
  */
 async function researchCompany(fuente, engine, { onStep } = {}) {
-  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText: `Empresa: ${fuente}` }, engine, onStep);
+  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText: `Empresa: ${fuente}`, maxFetch: 5, maxSearch: 6 }, engine, onStep);
   const ficha = extractJsonObject(text);
   if (!ficha || !ficha.nombre) throw new Error('El agente no devolvió una ficha válida. Vuelve a intentarlo.');
-  for (const key of ['publicos', 'productos', 'datos', 'temas', 'fuentes']) {
-    ficha[key] = Array.isArray(ficha[key]) ? ficha[key].slice(0, 10).map(String) : [];
+  return normalizeFicha(ficha);
+}
+
+const FICHA_LISTS = ['publicos', 'productos', 'ofertas', 'datos', 'temas', 'fuentes', 'expresiones', 'evitar', 'diferencias', 'nombres', 'redes_sociales'];
+const LETRAS = ['clasica', 'moderna', 'artesanal'];
+
+// Fills in missing fields so older profiles and short answers still work.
+function normalizeFicha(ficha) {
+  for (const key of FICHA_LISTS) {
+    ficha[key] = Array.isArray(ficha[key]) ? ficha[key].filter(Boolean).slice(0, 12).map(String) : [];
   }
+  ficha.historia = ficha.historia ? String(ficha.historia) : '';
+  ficha.web = /^https?:\/\/[^\s]+$/.test(ficha.web || '') ? ficha.web : null;
+  ficha.redes_sociales = ficha.redes_sociales.filter(u => /^https?:\/\//.test(u));
+  const marca = ficha.marca && typeof ficha.marca === 'object' ? ficha.marca : {};
+  const colores = (Array.isArray(marca.colores) ? marca.colores : [])
+    .map(c => String(c).trim()).filter(c => /^#[0-9a-f]{6}$/i.test(c)).slice(0, 3);
+  ficha.marca = {
+    colores: colores.length ? colores : null,
+    letra: LETRAS.includes(marca.letra) ? marca.letra : null,
+  };
   return ficha;
 }
 
 function describeFicha(ficha) {
-  return `Empresa: ${ficha.nombre}${ficha.sector ? `, ${ficha.sector}` : ''}${ficha.ubicacion ? ` (${ficha.ubicacion})` : ''}
-Resumen: ${ficha.resumen || ''}
-Tono: ${ficha.tono || 'cercano y experto'}
-Públicos: ${ficha.publicos.join(', ') || 'hostelería y distribución'}
-Productos: ${ficha.productos.join('; ') || '(sin detalle)'}
-Datos reales que se pueden usar:
-${ficha.datos.length ? ficha.datos.map(d => `- ${d}`).join('\n') : '- (ninguno verificado)'}`;
+  const f = normalizeFicha(ficha);
+  const block = (title, items) => items.length ? `${title}:\n${items.map(d => `- ${d}`).join('\n')}` : '';
+  return [
+    `Empresa: ${f.nombre}${f.sector ? `, ${f.sector}` : ''}${f.ubicacion ? ` (${f.ubicacion})` : ''}`,
+    `Resumen: ${f.resumen || ''}`,
+    f.historia && `Historia: ${f.historia}`,
+    `Tono: ${f.tono || 'cercano y experto'}`,
+    f.expresiones.length && `Expresiones suyas (úsalas con naturalidad): ${f.expresiones.join(' · ')}`,
+    f.evitar.length && `Nunca: ${f.evitar.join(' · ')}`,
+    `Públicos: ${f.publicos.join(', ') || 'hostelería y distribución'}`,
+    `Productos: ${f.productos.join('; ') || '(sin detalle)'}`,
+    f.nombres.length && `Nombres propios: ${f.nombres.join(', ')}`,
+    block('Ofertas y servicios que se pueden contratar ahora (úsalos en las llamadas a la acción)', f.ofertas),
+    block('Lo que solo ellos pueden decir', f.diferencias),
+    block('Datos reales que se pueden usar', f.datos) || 'Datos reales que se pueden usar: (ninguno verificado)',
+  ].filter(Boolean).join('\n');
 }
 
 // ── Step 2: plan the content ───────────────────────────────────────────────
@@ -377,13 +417,14 @@ Formatos y redes:
 
 Reglas:
 - Si hay un objetivo de campaña, todo el calendario trabaja para él, con un arco: despertar interés, demostrar, empujar a la acción cerca de la fecha clave.
+- Cada pieza nace de algo concreto de ESTA empresa: un producto con nombre, una persona, un lugar, un dato, su historia o una de sus diferencias. Nada de temas que podría publicar cualquier empresa del sector ("5 consejos para maridar", "la importancia del vino"): si el tema sirve igual cambiando el nombre de la marca, descártalo.
 - Usa solo las redes activas. Mezcla formatos. No repites temas ya creados.
 - Reparte las piezas por el periodo indicado, sin dos piezas a la misma hora el mismo día, y elige la mejor hora para el público y la red de cada pieza (p. ej. LinkedIn en horario laboral entre semana; Instagram y TikTok a mediodía o por la tarde-noche; hostelería fuera de las horas de servicio). Es una hora sugerida, no un dato medido.
 - Cada pieza tiene una estructura: un punto por slide, pantalla o escena, en orden.
 - Respeta lo que el usuario pida (número de piezas, formato, red, idea).
 
 Responde SOLO con un objeto JSON, sin markdown:
-{"piezas": [{"formato": "carousel|post|story|reel", "red": "instagram|linkedin|tiktok", "fecha": "AAAA-MM-DD", "hora": "HH:MM", "motivo_hora": "por qué esa hora, máximo 12 palabras", "tema": "título interno, máximo 12 palabras", "objetivo": "qué busca la pieza, máximo 15 palabras", "angulo": "el enfoque en una frase", "estructura": ["propósito de cada slide, pantalla o escena"]}]}`;
+{"piezas": [{"formato": "carousel|post|story|reel", "red": "instagram|linkedin|tiktok", "fecha": "AAAA-MM-DD", "hora": "HH:MM", "motivo_hora": "por qué esa hora, máximo 12 palabras", "tema": "título interno, máximo 12 palabras", "objetivo": "qué busca la pieza, máximo 15 palabras", "angulo": "el enfoque en una frase, con el elemento concreto de la ficha en el que se apoya", "estructura": ["propósito de cada slide, pantalla o escena"]}]}`;
 
 /**
  * Plans content pieces for a company.
@@ -444,11 +485,17 @@ function normalizePlanItem(p, request, start, end) {
 }
 
 // ── Step 3: write a piece ──────────────────────────────────────────────────
-const WRITER_SYSTEM = `Eres un copywriter de redes sociales en España, especializado en el sector del vino y la hostelería. Escribes el contenido de bodegas, restaurantes, tiendas y otras marcas.
+const WRITER_SYSTEM = `Eres la persona que lleva las redes de la empresa de la ficha desde hace años: conoces sus productos por su nombre, a su gente y su forma de hablar. Escribes en español de España.
+
+Lo más importante: que no sea genérico.
+- Prueba del competidor: si una frase serviría igual para otra empresa del sector cambiando solo el nombre, reescríbela con algo que solo tenga esta: un nombre propio, un lugar, una persona, una cifra, una de sus diferencias o una de sus expresiones.
+- Cada slide, pantalla o escena lleva al menos un elemento concreto de la ficha. El primero, sobre todo: el gancho tiene que ser de esta marca y no de su sector.
+- Habla como ellos: su tono, sus expresiones (sin abusar) y su forma de tratar al público. Respeta lo que la ficha dice que nunca hagan.
+- El campo visual describe una foto o un plano de SU realidad (sus viñas, su sala, su producto con nombre, su gente), no una imagen de banco.
 
 Estilo:
-- Español de España, frases cortas, concretas y con imágenes reales (la carta de vinos, el servicio del sábado, la vendimia, una cata, la barrica).
-- Respeta el tono de la ficha. Nada de clichés de marketing ("revoluciona", "lleva al siguiente nivel", "experiencia única").
+- Frases cortas, concretas y con imágenes reales.
+- Nada de clichés de marketing ("revoluciona", "lleva al siguiente nivel", "experiencia única", "pasión por", "calidad excepcional", "descubre el sabor").
 - Usa los datos reales de la ficha. Si das cifras que no están en ella, preséntalas como orientativas ("unos", "hasta"). No inventes premios, puntuaciones ni fuentes.
 
 Formato de respuesta, obligatorio:
@@ -619,9 +666,10 @@ function validUrl(url) {
   return /^https?:\/\/\S+$/.test(url || '') ? url : null;
 }
 
-const OUTREACH_SYSTEM = `Eres el comercial de una empresa del sector del vino y la alimentación en España. Escribes el primer email a un posible cliente B2B.
+const OUTREACH_SYSTEM = `Eres el comercial de la empresa de la ficha y escribes el primer email a un posible cliente B2B en España.
 
 Reglas:
+- Que no sea genérico: el email solo lo podría mandar esta empresa a este negocio. Nombra un producto concreto de la ficha y una de sus diferencias, y relaciónalo con el detalle del negocio. Usa su tono y sus expresiones.
 - Máximo 120 palabras en el cuerpo. Trato de tú, cercano y profesional, como se habla en hostelería.
 - Empieza por el detalle concreto del negocio (el gancho). Nada de «espero que estés bien» ni frases de plantilla.
 - Una sola propuesta concreta y fácil de aceptar (muestras, una cata de 15 minutos, la tarifa para hostelería).
