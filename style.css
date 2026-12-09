@@ -682,3 +682,15 @@ main.studio { grid-template-columns: 280px 1fr; align-items: start; }
 .slide-brand img { width: 18px; height: 18px; border-radius: 4px; }
 .ficha-logo { width: 20px; height: 20px; border-radius: 4px; vertical-align: middle; margin-right: 0.4rem; }
 .company-notice { margin-top: 0.4rem; font-size: 0.78rem; color: #d9b86a; }
+
+/* Slide over a real photo of the brand */
+.slide.has-photo {
+  justify-content: flex-end;
+  padding-bottom: 3rem;
+  background:
+    linear-gradient(to bottom, color-mix(in srgb, var(--shade) 25%, transparent), color-mix(in srgb, var(--shade) 62%, transparent) 45%, color-mix(in srgb, var(--shade) 95%, transparent)),
+    var(--photo) center / cover no-repeat,
+    var(--shade);
+}
+.slide.has-photo::before { display: none; }
+.piece-preview .slide.has-photo { padding-bottom: 2.6rem; }

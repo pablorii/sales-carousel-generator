@@ -459,7 +459,8 @@ ${slides.length > 1 ? `<nav class="carousel-nav">
   <div class="dots">${slides.map((_, i) => `<div class="dot" data-i="${i}"></div>`).join('')}</div>
   <button class="nav-btn next" aria-label="Siguiente">&#8594;</button>
 </nav>` : ''}
-<p class="visual-note"></p>`;
+<p class="visual-note"></p>
+${(ficha?.imagenes || []).length ? '<button type="button" class="link-btn photo-btn">Cambiar foto de este slide</button>' : ''}`;
 
   const track = container.querySelector('.carousel-track');
   const note  = container.querySelector('.visual-note');
@@ -478,6 +479,14 @@ ${slides.length > 1 ? `<nav class="carousel-nav">
   container.querySelector('.prev')?.addEventListener('click', () => go(current - 1));
   container.querySelector('.next')?.addEventListener('click', () => go(current + 1));
   container.querySelectorAll('.dot').forEach(d => d.addEventListener('click', () => go(Number(d.dataset.i))));
+  container.querySelector('.photo-btn')?.addEventListener('click', () => {
+    // Cycles the current slide through the company's real photos, then none.
+    const options = [...ficha.imagenes.map(im => im.url), null];
+    const i = options.indexOf(slides[current].foto ?? null);
+    const updated = slides.map((sl, j) => j === current ? { ...sl, foto: options[(i + 1) % options.length] } : sl);
+    Store.updatePiece(piece.id, { slides: updated });
+    mountCarousel(container, Store.piece(piece.id), ficha);
+  });
   go(current);
 }
 
@@ -494,8 +503,8 @@ function buildSlideHTML(s, index, total, pal) {
   const cta     = s.cta     ? `<div class="slide-cta-btn">${s.cta}</div>` : '';
   const brandMark = pal && pal.name ? `<div class="slide-brand">${pal.logo ? `<img src="${esc(pal.logo)}" alt="" onerror="this.remove()">` : ''}${esc(pal.name)}</div>` : '';
   const counter = total > 1 ? `<div class="slide-counter">${index + 1} / ${total}</div>` : '';
-  const style = pal ? ` style="${slideStyleVars(pal, s.theme)}"` : '';
-  return `<div class="slide" data-theme="${s.theme || 'default'}"${style}>${tag}${headline}${content}${sticker}${cta}${brandMark}${counter}</div>`;
+  const style = pal ? ` style="${slideStyleVars(pal, s.theme, s.foto)}"` : '';
+  return `<div class="slide${s.foto ? ' has-photo' : ''}" data-theme="${s.theme || 'default'}"${style}>${tag}${headline}${content}${sticker}${cta}${brandMark}${counter}</div>`;
 }
 
 // ── Agent tasks ────────────────────────────────────────────────────────────

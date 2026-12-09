@@ -42,16 +42,18 @@ No framework, no dependencies, no build. Scripts load in this order:
 ## Data model
 
 ```js
-company = { id, demo?, fuente, redes: ["instagram","tiktok","linkedin"], ficha: { nombre, sector, ubicacion, web, redes_sociales[], resumen, historia, tono, expresiones[], evitar[], diferencias[], nombres[], publicos[], productos[], ofertas[], datos[], temas[], marca: { colores[3 hex]|null, letra: "clasica"|"moderna"|"artesanal"|null }, fuentes[] } }
+company = { id, demo?, fuente, redes: ["instagram","tiktok","linkedin"], ficha: { nombre, sector, ubicacion, web, redes_sociales[], resumen, historia, tono, expresiones[], evitar[], diferencias[], nombres[], publicos[], productos[], ofertas[], datos[], temas[], imagenes: [{ url, que }], marca: { colores[3 hex]|null, letra: "clasica"|"moderna"|"artesanal"|null }, fuentes[] } }
 piece   = { id, companyId, formato: "carousel"|"post"|"story"|"reel", red: "instagram"|"tiktok"|"linkedin", fecha, hora, motivoHora, campana,
             status: "writing"|"draft"|"approved"|"published"|"discarded",
             tema, objetivo, angulo, estructura[], slides[], caption, hashtags[], history[] }
 prospect = { id, companyId, nombre, tipo, zona, web, email, telefono, porQue, gancho, fuente,
             status: "writing"|"draft"|"approved"|"sent"|"replied"|"discarded", asunto, cuerpo, contenidoReferido }
-slide   = { theme, tag, headline /* may contain <em> */, body|null, bullets[]|null, cta|null, sticker|null, visual }
+slide   = { theme, tag, headline /* may contain <em> */, body|null, bullets[]|null, cta|null, sticker|null, foto: url|null, visual }
 ```
 
 ## Key constraints
+
+- Photos are hot-linked from the company's own site (`ficha.imagenes`, chosen per slide by the writer as `foto`). The canvas export only draws a photo when the site allows CORS; otherwise that slide is exported in the brand colours.
 
 - Content must be specific to the real company: prompts apply a "competitor test" (a sentence that would fit any rival is rewritten with a name, place, person, figure, offer or expression from the ficha).
 

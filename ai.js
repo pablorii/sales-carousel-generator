@@ -239,6 +239,7 @@ Cómo trabajar:
 - Lee la web oficial: portada, «quiénes somos» o «historia», productos o carta, tienda online, visitas o reservas, y noticias. Haz como mucho 6 búsquedas.
 - Saca todo lo concreto: productos y servicios con su nombre y precio si lo publican, ofertas y promociones activas (packs, descuentos, menús, eventos, visitas, catas, envíos), premios o menciones, historia y personas con nombre propio, a quién vende y qué dicen de ellos. En bodegas, también DO, parajes, variedades y nombres de sus vinos.
 - Fíjate en cómo escriben en su web y en redes: palabras y expresiones que repiten, si tutean o no, si son técnicos, poéticos o de pueblo.
+- Fotos: apunta las URLs directas (.jpg, .jpeg, .png o .webp) de fotos reales de la empresa que aparezcan en su web: sus instalaciones, su producto, su gente, sus platos o sus viñas. Nada de logos, iconos, banderas ni imágenes de premios. Escribe qué se ve en cada una.
 - Identidad visual: saca los colores reales de su marca. Mira el meta theme-color, los colores del CSS, del logo, de las etiquetas o del envase; si un medio o una agencia describe su identidad, úsalo. Indica también si su letra es clásica (con serifa), moderna o artesanal.
 - Si te dan una descripción en lugar de un nombre, busca la empresa igualmente. Si no existe en internet, trabaja con lo que te den.
 - No inventes nada. Lo que no encuentres, déjalo fuera o en null.
@@ -262,6 +263,7 @@ Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y
   "ofertas": ["ofertas, promociones, packs, menús, eventos o servicios que se pueden contratar ahora, con precio si lo publican; máximo 8"],
   "datos": ["hechos concretos y verificados útiles para contenido: premios, cifras, fechas; máximo 8"],
   "temas": ["8 ideas de temas recurrentes, cada una ligada a algo concreto de esta empresa"],
+  "imagenes": [{"url": "URL directa de la foto", "que": "qué se ve, máximo 10 palabras"}],
   "marca": {"colores": ["#RRGGBB principal", "#RRGGBB secundario", "#RRGGBB acento"], "letra": "clasica|moderna|artesanal"},
   "fuentes": ["URLs consultadas"]
 }`;
@@ -362,6 +364,10 @@ function normalizeFicha(ficha) {
     ficha[key] = Array.isArray(ficha[key]) ? ficha[key].filter(Boolean).slice(0, 12).map(String) : [];
   }
   ficha.historia = ficha.historia ? String(ficha.historia) : '';
+  ficha.imagenes = (Array.isArray(ficha.imagenes) ? ficha.imagenes : [])
+    .filter(i => i && validPhotoUrl(i.url))
+    .map(i => ({ url: i.url, que: String(i.que || '') }))
+    .slice(0, 16);
   ficha.web = /^https?:\/\/[^\s]+$/.test(ficha.web || '') ? ficha.web : null;
   ficha.redes_sociales = ficha.redes_sociales.filter(u => /^https?:\/\//.test(u));
   const marca = ficha.marca && typeof ficha.marca === 'object' ? ficha.marca : {};
@@ -372,6 +378,10 @@ function normalizeFicha(ficha) {
     letra: LETRAS.includes(marca.letra) ? marca.letra : null,
   };
   return ficha;
+}
+
+function validPhotoUrl(url) {
+  return typeof url === 'string' && /^https:\/\/[^\s"'()<>]+$/.test(url) && !/logo|icon|favicon|flag|\.svg/i.test(url);
 }
 
 function describeFicha(ficha) {
@@ -501,7 +511,7 @@ Estilo:
 Formato de respuesta, obligatorio:
 - Responde SOLO con JSON Lines: un objeto JSON completo por línea, sin texto adicional, sin markdown y sin bloques de código.
 - Una línea por slide o pantalla, exactamente tantas como tenga la estructura, y después 1 línea final con el caption.
-- Cada slide: {"theme": "...", "tag": "...", "headline": "...", "body": "..." o null, "bullets": ["...", "..."] o null, "cta": "..." o null, "sticker": "..." o null, "visual": "..."}
+- Cada slide: {"theme": "...", "tag": "...", "headline": "...", "body": "..." o null, "bullets": ["...", "..."] o null, "cta": "..." o null, "sticker": "..." o null, "foto": número o null, "visual": "..."}
 - La línea final: {"caption": "...", "hashtags": ["#..."]} (usa \\n para los saltos de línea; los hashtags van solo en su lista, no dentro del caption).
 
 Reglas de cada slide:
@@ -511,6 +521,7 @@ Reglas de cada slide:
 - body y bullets son excluyentes: uno de los dos es null.
 - cta: solo en el último slide, máximo 5 palabras (texto del botón).
 - sticker: solo en stories, la interacción de esa pantalla (p. ej. "Encuesta: ¿Tinto o blanco con el cordero? · Tinto / Blanco"), o null.
+- foto: si te doy fotos reales de la empresa, el número de la que mejor encaje con ese slide (puedes repetir alguna, pero varía); si ninguna encaja o no hay fotos, null. Con foto, el texto va encima: sé aún más breve.
 - visual: una frase describiendo la imagen o composición para un diseñador.
 
 Según el formato:
@@ -539,6 +550,9 @@ async function writePiece(ficha, item, engine, { onSlide, revision } = {}) {
     `Tema: ${item.tema}`,
     `Objetivo: ${item.objetivo}`,
     `Enfoque: ${item.angulo}`,
+    ficha.imagenes && ficha.imagenes.length
+      ? `Fotos reales de la empresa (usa su número en "foto"):\n${ficha.imagenes.map((im, i) => `${i + 1}. ${im.que || 'foto'}`).join('\n')}`
+      : 'No hay fotos reales: "foto" siempre null.',
     `Estructura (${item.estructura.length} ${{ story: 'pantallas', reel: 'escenas' }[item.formato] || 'slides'}, uno por línea):`,
     ...item.estructura.map((e, i) => `${i + 1}. ${e}`),
   ].filter(Boolean);
@@ -563,6 +577,9 @@ async function writePiece(ficha, item, engine, { onSlide, revision } = {}) {
       }
     } else if (obj.headline) {
       const slide = sanitizeSlide(obj);
+      const n = Number(obj.foto);
+      const photo = Number.isInteger(n) && ficha.imagenes ? ficha.imagenes[n - 1] : null;
+      slide.foto = photo ? photo.url : null;
       slides.push(slide);
       onSlide && onSlide(slide, slides);
     }
@@ -749,6 +766,7 @@ function sanitizeSlide(raw) {
     cta:      raw.cta ? esc(raw.cta) : null,
     sticker:  raw.sticker ? esc(String(raw.sticker)) : null,
     visual:   typeof raw.visual === 'string' ? raw.visual : '',
+    foto:     validPhotoUrl(raw.foto) ? raw.foto : null,
   };
 }
 
