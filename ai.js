@@ -1,0 +1,724 @@
+// ── VineReach content agent ────────────────────────────────────────────────
+//
+// Runs on one of two engines, called straight from the browser with the
+// user's own key (engine = { provider: 'gemini' | 'claude', key }):
+//   - Gemini, free tier of Google AI Studio (default, 0 €).
+//   - Claude, the Anthropic API (paid per use).
+//
+// Content in three steps:
+//   1. researchCompany()  Reads the company's website and searches the web once,
+//                         and keeps a profile ("ficha") so later work needs no input.
+//   2. planContent()      Decides which pieces to make (format, network, date, time).
+//   3. writePiece()       Writes a piece from its plan. It answers in JSON Lines,
+//                         so each slide shows up as soon as it is ready.
+// Outreach: findProspects() searches the web for B2B clients that fit the
+// profile, and writeOutreach() drafts the first email to each one.
+
+const CLAUDE_MODEL   = 'claude-opus-5-5';
+const CLAUDE_API_URL = 'https://api.anthropic.com/v1/messages';
+const MAX_RESUMES    = 4;   // cap on pause_turn continuations during research
+
+const ALLOWED_THEMES = ['hook', 'problem', 'solution', 'feature', 'proof', 'cta', 'default'];
+
+function redSocial(red) {
+  return red === 'instagram' ? 'Instagram' : 'LinkedIn';
+}
+
+// ── Low-level API helpers ──────────────────────────────────────────────────
+async function callClaude(body, apiKey) {
+  let response;
+  try {
+    response = await fetch(CLAUDE_API_URL, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2026-10-21',
+        // Required for calls made directly from a browser.
+        'anthropic-dangerous-direct-browser-access': 'true',
+        // If a safety classifier declines, the API retries on a fallback model.
+        'anthropic-beta': 'server-side-fallback-2026-07-01',
+      },
+      body: JSON.stringify({
+        model: CLAUDE_MODEL,
+        stream: true,
+        fallbacks: 'default',
+        ...body,
+      }),
+    });
+  } catch (err) {
+    throw new Error('No se pudo conectar con la API de Anthropic. Revisa tu conexión.');
+  }
+  if (!response.ok) throw new Error(await describeApiError(response));
+  return response;
+}
+
+// Reads a Server-Sent Events stream and calls onEvent with each parsed data payload.
+async function readSSE(response, onEvent) {
+  const reader  = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r/g, '');
+
+    let sep;
+    while ((sep = buffer.indexOf('\n\n')) !== -1) {
+      const raw = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      const data = raw.split('\n')
+        .filter(l => l.startsWith('data:'))
+        .map(l => l.slice(5).trim())
+        .join('');
+      if (!data) continue;
+      let event;
+      try { event = JSON.parse(data); } catch { continue; }
+      if (event.type === 'error') {
+        throw new Error(event.error?.message || 'La API devolvió un error durante la generación.');
+      }
+      onEvent(event);
+    }
+  }
+}
+
+// Streams one request and rebuilds the full message (content blocks, stop
+// reason, container) so a paused turn can be sent back unchanged.
+async function streamMessage(body, apiKey, onBlockDone) {
+  const response = await callClaude(body, apiKey);
+  const message = { content: [], stop_reason: null, container: null };
+
+  await readSSE(response, (ev) => {
+    switch (ev.type) {
+      case 'message_start':
+        message.container = ev.message?.container || null;
+        break;
+      case 'content_block_start': {
+        const block = JSON.parse(JSON.stringify(ev.content_block));
+        if (block.type === 'server_tool_use' || block.type === 'tool_use') block._json = '';
+        message.content[ev.index] = block;
+        break;
+      }
+      case 'content_block_delta': {
+        const block = message.content[ev.index];
+        const d = ev.delta;
+        if (!block || !d) break;
+        if (d.type === 'text_delta')            block.text = (block.text || '') + d.text;
+        else if (d.type === 'input_json_delta') block._json += d.partial_json;
+        else if (d.type === 'thinking_delta')   block.thinking = (block.thinking || '') + d.thinking;
+        else if (d.type === 'signature_delta')  block.signature = d.signature;
+        else if (d.type === 'citations_delta')  (block.citations = block.citations || []).push(d.citation);
+        break;
+      }
+      case 'content_block_stop': {
+        const block = message.content[ev.index];
+        if (!block) break;
+        if ('_json' in block) {
+          try { block.input = block._json ? JSON.parse(block._json) : (block.input || {}); }
+          catch { block.input = block.input || {}; }
+          delete block._json;
+        }
+        onBlockDone && onBlockDone(block);
+        break;
+      }
+      case 'message_delta':
+        if (ev.delta?.stop_reason) message.stop_reason = ev.delta.stop_reason;
+        if (ev.delta?.container)   message.container   = ev.delta.container;
+        break;
+    }
+  });
+
+  message.content = message.content.filter(Boolean);
+  return message;
+}
+
+
+// ── Gemini (Google AI Studio free tier) ────────────────────────────────────
+// Writing uses Gemini Flash. Steps that need the web use Gemini 2.5 Flash-Lite,
+// whose free tier includes Grounding with Google Search (500 requests a day).
+const GEMINI_API       = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GEMINI_WRITER    = 'gemini-3.8-flash';
+const GEMINI_SEARCHER  = 'gemini-2.5-flash-lite';
+
+async function callGemini(model, body, apiKey) {
+  let response;
+  try {
+    response = await fetch(`${GEMINI_API}/${model}:streamGenerateContent?alt=sse`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    throw new Error('No se pudo conectar con la API de Gemini. Revisa tu conexión.');
+  }
+  if (!response.ok) throw new Error(await describeGeminiError(response));
+  return response;
+}
+
+// Reads Gemini's SSE stream: each event is a GenerateContentResponse.
+async function readGemini(response, { onText, onChunk } = {}) {
+  let text = '';
+  let finish = null;
+  await readSSE(response, (chunk) => {
+    if (chunk.error) throw new Error(chunk.error.message || 'Gemini devolvió un error.');
+    const cand = chunk.candidates?.[0];
+    if (chunk.promptFeedback?.blockReason) finish = 'SAFETY';
+    if (!cand) return;
+    for (const part of cand.content?.parts || []) {
+      if (part.thought || typeof part.text !== 'string') continue;
+      text += part.text;
+      onText && onText(part.text);
+    }
+    if (cand.finishReason) finish = cand.finishReason;
+    onChunk && onChunk(cand);
+  });
+  const blocked = ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION'].includes(finish);
+  return { text, stopReason: blocked ? 'refusal' : finish === 'MAX_TOKENS' ? 'max_tokens' : 'end' };
+}
+
+function geminiBody({ system, userText, maxTokens = 8000 }, tools) {
+  return {
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts: [{ text: userText }] }],
+    generationConfig: { maxOutputTokens: maxTokens },
+    ...(tools ? { tools } : {}),
+  };
+}
+
+async function geminiStreamText(opts, apiKey, onText) {
+  const response = await callGemini(GEMINI_WRITER, geminiBody(opts), apiKey);
+  return readGemini(response, { onText });
+}
+
+async function geminiWebAgent(opts, apiKey, onStep) {
+  const reported = new Set();
+  const onChunk = (cand) => {
+    if (!onStep) return;
+    for (const q of cand.groundingMetadata?.webSearchQueries || []) {
+      if (!reported.has(q)) { reported.add(q); onStep(`Buscando «${q}»`); }
+    }
+    for (const u of cand.urlContextMetadata?.urlMetadata || cand.url_context_metadata?.url_metadata || []) {
+      const url = u.retrievedUrl || u.retrieved_url;
+      if (url && !reported.has(url)) { reported.add(url); onStep(`Leyendo ${shortUrl(url)}`); }
+    }
+  };
+  const body = geminiBody({ ...opts, maxTokens: 8000 }, [{ google_search: {} }, { url_context: {} }]);
+  let response;
+  try {
+    response = await callGemini(GEMINI_SEARCHER, body, apiKey);
+  } catch (err) {
+    // If this model does not take URL context, search alone still works.
+    if (!/url_context|url context|tool/i.test(err.message)) throw err;
+    response = await callGemini(GEMINI_SEARCHER, { ...body, tools: [{ google_search: {} }] }, apiKey);
+  }
+  const { text, stopReason } = await readGemini(response, { onChunk });
+  if (stopReason === 'refusal') throw new Error('Gemini no ha querido hacer esta búsqueda. Prueba con otros datos.');
+  return text;
+}
+
+async function describeGeminiError(response) {
+  let message = '';
+  try { message = (await response.json())?.error?.message || ''; } catch { /* not JSON */ }
+  switch (response.status) {
+    case 400: return /api key/i.test(message) ? 'La API key de Gemini no es válida. Créala en aistudio.google.com/apikey.' : `Gemini rechazó la petición: ${message}`;
+    case 403: return 'Tu API key de Gemini no tiene permiso. Revísala en aistudio.google.com.';
+    case 429: return 'Has llegado al límite gratuito de Gemini por ahora. Espera un minuto o prueba mañana.';
+    case 503: return 'Gemini está saturado ahora mismo. Inténtalo en unos minutos.';
+    default:  return `Error de Gemini (${response.status})${message ? ': ' + message : ''}.`;
+  }
+}
+
+// ── Step 1: research a company once, keep its profile ─────────────────────
+const RESEARCH_SYSTEM = `Eres el agente de investigación de VineReach, un estudio de contenido con IA para marcas en España: bodegas sobre todo, y también restaurantes, tiendas y otros negocios.
+
+Tu trabajo: conocer a fondo una empresa para poder crear su contenido en redes durante meses sin volver a preguntar.
+
+Cómo trabajar:
+- Si te dan una URL, léela con web_fetch. Usa web_search para completar lo que falte (productos, premios, historia, a quién vende, cómo se comunica en redes; en bodegas también denominación de origen y vinos). Haz como mucho 4 búsquedas.
+- Si solo te dan una descripción, busca la empresa por su nombre si lo hay. Si no hay nada que buscar, trabaja con la descripción.
+- No inventes datos. Lo que no encuentres, déjalo fuera.
+
+Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y sin markdown:
+{
+  "nombre": "nombre de la empresa",
+  "sector": "bodega, restaurante, tienda… en una o dos palabras",
+  "ubicacion": "zona o DO, o null",
+  "resumen": "qué es y qué la hace distinta, máximo 40 palabras",
+  "tono": "cómo debería sonar su contenido, máximo 20 palabras",
+  "publicos": ["a quién habla: p. ej. restaurantes, distribuidores, enoturistas, consumidor final"],
+  "productos": ["productos, servicios o experiencias concretas, máximo 6"],
+  "datos": ["hechos concretos y verificados útiles para contenido, máximo 8"],
+  "temas": ["8 ideas de temas recurrentes para su contenido"],
+  "fuentes": ["URLs consultadas"]
+}`;
+
+// Runs a request with the server-side web tools until the model finishes,
+// resuming pause_turn, and returns the final text. onStep reports each search.
+async function runWebAgent(opts, engine, onStep) {
+  return engine.provider === 'gemini'
+    ? geminiWebAgent(opts, engine.key, onStep)
+    : claudeWebAgent(opts, engine.key, onStep);
+}
+
+// Streams a plain text answer. onText(chunk) gets the text as it arrives.
+// Resolves to { text, stopReason } with stopReason 'end', 'max_tokens' or 'refusal'.
+async function streamText(opts, engine, onText) {
+  return engine.provider === 'gemini'
+    ? geminiStreamText(opts, engine.key, onText)
+    : claudeStreamText(opts, engine.key, onText);
+}
+
+async function claudeStreamText({ system, userText, maxTokens = 8000 }, apiKey, onText) {
+  const response = await callClaude({
+    max_tokens: maxTokens,
+    output_config: { effort: 'low' },
+    system,
+    messages: [{ role: 'user', content: userText }],
+  }, apiKey);
+  let text = '';
+  let stop = null;
+  await readSSE(response, (ev) => {
+    if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+      text += ev.delta.text;
+      onText && onText(ev.delta.text);
+    } else if (ev.type === 'message_delta' && ev.delta?.stop_reason) {
+      stop = ev.delta.stop_reason;
+    }
+  });
+  return { text, stopReason: stop === 'refusal' ? 'refusal' : stop === 'max_tokens' ? 'max_tokens' : 'end' };
+}
+
+async function claudeWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, effort = 'medium' }, apiKey, onStep) {
+  const messages = [{ role: 'user', content: userText }];
+  const body = {
+    max_tokens: 16000,
+    output_config: { effort },
+    system,
+    tools: [
+      { type: 'web_fetch_20260318',  name: 'web_fetch',  max_uses: maxFetch },
+      { type: 'web_search_20260318', name: 'web_search', max_uses: maxSearch },
+    ],
+  };
+
+  const reportStep = (block) => {
+    if (block.type !== 'server_tool_use' || !onStep) return;
+    if (block.name === 'web_search' && block.input?.query) onStep(`Buscando «${block.input.query}»`);
+    else if (block.name === 'web_fetch' && block.input?.url) onStep(`Leyendo ${shortUrl(block.input.url)}`);
+  };
+
+  let message;
+  let containerId = null;
+  for (let attempt = 0; attempt <= MAX_RESUMES; attempt++) {
+    message = await streamMessage(
+      { ...body, messages, ...(containerId ? { container: containerId } : {}) },
+      apiKey,
+      reportStep,
+    );
+    if (message.container?.id) containerId = message.container.id;
+    if (message.stop_reason !== 'pause_turn') break;
+    // The server-side tool loop paused: send the turn back unchanged to resume.
+    messages.push({ role: 'assistant', content: message.content });
+  }
+
+  if (message.stop_reason === 'pause_turn') {
+    throw new Error('La búsqueda se alargó demasiado. Prueba a acotarla.');
+  }
+  if (message.stop_reason === 'refusal') {
+    throw new Error('Claude no ha querido hacer esta búsqueda. Prueba con otros datos.');
+  }
+  return message.content.filter(b => b.type === 'text').map(b => b.text).join('');
+}
+
+/**
+ * Researches a company and returns its profile ("ficha"). onStep(text) reports progress.
+ */
+async function researchCompany(fuente, engine, { onStep } = {}) {
+  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText: `Empresa: ${fuente}` }, engine, onStep);
+  const ficha = extractJsonObject(text);
+  if (!ficha || !ficha.nombre) throw new Error('El agente no devolvió una ficha válida. Vuelve a intentarlo.');
+  for (const key of ['publicos', 'productos', 'datos', 'temas', 'fuentes']) {
+    ficha[key] = Array.isArray(ficha[key]) ? ficha[key].slice(0, 10).map(String) : [];
+  }
+  return ficha;
+}
+
+function describeFicha(ficha) {
+  return `Empresa: ${ficha.nombre}${ficha.sector ? `, ${ficha.sector}` : ''}${ficha.ubicacion ? ` (${ficha.ubicacion})` : ''}
+Resumen: ${ficha.resumen || ''}
+Tono: ${ficha.tono || 'cercano y experto'}
+Públicos: ${ficha.publicos.join(', ') || 'hostelería y distribución'}
+Productos: ${ficha.productos.join('; ') || '(sin detalle)'}
+Datos reales que se pueden usar:
+${ficha.datos.length ? ficha.datos.map(d => `- ${d}`).join('\n') : '- (ninguno verificado)'}`;
+}
+
+// ── Step 2: plan the content ───────────────────────────────────────────────
+const FORMATS = {
+  carousel: { label: 'Carrusel',    min: 4, max: 10, redes: ['instagram', 'linkedin'] },
+  post:     { label: 'Publicación', min: 1, max: 1,  redes: ['instagram', 'linkedin'] },
+  story:    { label: 'Story',       min: 1, max: 5,  redes: ['instagram'] },
+  reel:     { label: 'Reel',        min: 3, max: 6,  redes: ['instagram', 'tiktok'] },
+};
+
+const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+function isoDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+const PLANNER_SYSTEM = `Eres el estratega de contenido de VineReach. Planificas el calendario de contenido en redes de una marca a partir de su ficha.
+
+Formatos y redes:
+- carousel: carrusel de 4 a 10 slides para explicar algo con calma (instagram o linkedin).
+- post: publicación de una sola imagen con un mensaje potente; el caption lleva el desarrollo (instagram o linkedin).
+- story: secuencia de 1 a 5 pantallas verticales, muy breve, con una interacción (encuesta, pregunta, cuenta atrás) (instagram).
+- reel: vídeo vertical corto de 3 a 6 escenas; la primera escena es el gancho de los 3 primeros segundos (instagram o tiktok).
+
+Reglas:
+- Si hay un objetivo de campaña, todo el calendario trabaja para él, con un arco: despertar interés, demostrar, empujar a la acción cerca de la fecha clave.
+- Usa solo las redes activas. Mezcla formatos. No repites temas ya creados.
+- Reparte las piezas por el periodo indicado, sin dos piezas a la misma hora el mismo día, y elige la mejor hora para el público y la red de cada pieza (p. ej. LinkedIn en horario laboral entre semana; Instagram y TikTok a mediodía o por la tarde-noche; hostelería fuera de las horas de servicio). Es una hora sugerida, no un dato medido.
+- Cada pieza tiene una estructura: un punto por slide, pantalla o escena, en orden.
+- Respeta lo que el usuario pida (número de piezas, formato, red, idea).
+
+Responde SOLO con un objeto JSON, sin markdown:
+{"piezas": [{"formato": "carousel|post|story|reel", "red": "instagram|linkedin|tiktok", "fecha": "AAAA-MM-DD", "hora": "HH:MM", "motivo_hora": "por qué esa hora, máximo 12 palabras", "tema": "título interno, máximo 12 palabras", "objetivo": "qué busca la pieza, máximo 15 palabras", "angulo": "el enfoque en una frase", "estructura": ["propósito de cada slide, pantalla o escena"]}]}`;
+
+/**
+ * Plans content pieces for a company.
+ * request: { piezas, dias, campana?, formato?, red?, idea?, redes[] }
+ */
+async function planContent(ficha, request, recentTopics, engine) {
+  const start = new Date();
+  start.setDate(start.getDate() + 1);
+  const dias = request.dias || 7;
+  const end = new Date(start);
+  end.setDate(end.getDate() + dias - 1);
+  const lines = [
+    describeFicha(ficha),
+    '',
+    `Hoy es ${WEEKDAYS[new Date().getDay()]} ${isoDate(new Date())}.`,
+    `Periodo del calendario: del ${WEEKDAYS[start.getDay()]} ${isoDate(start)} al ${WEEKDAYS[end.getDay()]} ${isoDate(end)}.`,
+    request.campana && `Objetivo de la campaña: ${request.campana}`,
+    `Redes activas: ${(request.redes || ['instagram', 'linkedin']).join(', ')}`,
+    `Número de piezas: ${request.piezas}`,
+    request.formato && `Formato pedido: ${request.formato}`,
+    request.red && `Red pedida: ${request.red}`,
+    request.idea && `Idea del usuario: ${request.idea}`,
+    recentTopics.length ? `Temas ya creados (no repetir):\n${recentTopics.map(t => `- ${t}`).join('\n')}` : '',
+  ].filter(Boolean);
+
+  const { text } = await streamText({ system: PLANNER_SYSTEM, userText: lines.join('\n'), maxTokens: 8000 }, engine);
+
+  const plan = extractJsonObject(text);
+  if (!plan || !Array.isArray(plan.piezas) || !plan.piezas.length) {
+    throw new Error('El agente no devolvió un plan válido. Vuelve a intentarlo.');
+  }
+  return plan.piezas.slice(0, request.piezas).map(p => normalizePlanItem(p, request, start, end));
+}
+
+function normalizePlanItem(p, request, start, end) {
+  const formato = FORMATS[request.formato || p.formato] ? (request.formato || p.formato) : 'carousel';
+  let red = request.red || p.red;
+  if (!FORMATS[formato].redes.includes(red)) red = FORMATS[formato].redes[0];
+  let fecha = /^\d{4}-\d{2}-\d{2}$/.test(p.fecha || '') ? p.fecha : null;
+  if (fecha && (fecha < isoDate(start) || fecha > isoDate(end))) fecha = null;
+  const hora = /^\d{1,2}:\d{2}$/.test(p.hora || '') ? p.hora.padStart(5, '0') : null;
+  const { min, max } = FORMATS[formato];
+  let estructura = Array.isArray(p.estructura) ? p.estructura.map(String) : [];
+  if (estructura.length > max) estructura = [...estructura.slice(0, max - 1), estructura[estructura.length - 1]];
+  while (estructura.length < min) estructura.push(estructura.length === 0 ? 'gancho' : 'desarrollo');
+  return {
+    formato,
+    red,
+    fecha:    fecha || isoDate(start),
+    hora:     hora || '13:00',
+    motivoHora: String(p.motivo_hora || ''),
+    campana:  request.campana || '',
+    tema:     String(p.tema || 'Sin título'),
+    objetivo: String(p.objetivo || ''),
+    angulo:   String(p.angulo || ''),
+    estructura,
+  };
+}
+
+// ── Step 3: write a piece ──────────────────────────────────────────────────
+const WRITER_SYSTEM = `Eres un copywriter de redes sociales en España, especializado en el sector del vino y la hostelería. Escribes el contenido de bodegas, restaurantes, tiendas y otras marcas.
+
+Estilo:
+- Español de España, frases cortas, concretas y con imágenes reales (la carta de vinos, el servicio del sábado, la vendimia, una cata, la barrica).
+- Respeta el tono de la ficha. Nada de clichés de marketing ("revoluciona", "lleva al siguiente nivel", "experiencia única").
+- Usa los datos reales de la ficha. Si das cifras que no están en ella, preséntalas como orientativas ("unos", "hasta"). No inventes premios, puntuaciones ni fuentes.
+
+Formato de respuesta, obligatorio:
+- Responde SOLO con JSON Lines: un objeto JSON completo por línea, sin texto adicional, sin markdown y sin bloques de código.
+- Una línea por slide o pantalla, exactamente tantas como tenga la estructura, y después 1 línea final con el caption.
+- Cada slide: {"theme": "...", "tag": "...", "headline": "...", "body": "..." o null, "bullets": ["...", "..."] o null, "cta": "..." o null, "sticker": "..." o null, "visual": "..."}
+- La línea final: {"caption": "...", "hashtags": ["#..."]} (usa \\n para los saltos de línea; los hashtags van solo en su lista, no dentro del caption).
+
+Reglas de cada slide:
+- theme: uno de hook, problem, solution, feature, proof, cta.
+- tag: 1 a 3 palabras.
+- headline: puedes envolver UNA expresión clave en <em>…</em>. Ningún otro HTML.
+- body y bullets son excluyentes: uno de los dos es null.
+- cta: solo en el último slide, máximo 5 palabras (texto del botón).
+- sticker: solo en stories, la interacción de esa pantalla (p. ej. "Encuesta: ¿Tinto o blanco con el cordero? · Tinto / Blanco"), o null.
+- visual: una frase describiendo la imagen o composición para un diseñador.
+
+Según el formato:
+- carousel: headline máximo 16 palabras, body máximo 35, bullets 2 o 3 de máximo 12 palabras. Primer slide hook, último cta.
+- post: un único slide con un headline potente de máximo 14 palabras y body corto o null. El caption desarrolla el mensaje.
+- story: headline máximo 10 palabras, body máximo 15 o null, sin bullets. Al menos una pantalla con sticker. El caption es una nota breve para quien publica (qué música o sticker añadir), no un texto para el público; hashtags vacío.
+- reel: cada línea es una escena. tag = tiempo (p. ej. "0–3 s"), headline = texto en pantalla (máximo 8 palabras), body = qué se dice en voz o qué pasa (máximo 25 palabras), visual = el plano que hay que grabar, sin bullets. La primera escena es el gancho: tiene que frenar el scroll en 3 segundos. La última incluye cta.
+
+Captions:
+- Instagram: máximo 60 palabras, cercano, invita a comentar o guardar; 5 a 8 hashtags.
+- TikTok: máximo 30 palabras, directo y con humor si encaja con el tono; 3 a 5 hashtags.
+- LinkedIn: 80 a 150 palabras, profesional pero humano, primera línea gancho, pregunta final; 3 a 5 hashtags.`;
+
+/**
+ * Writes one piece from its plan, calling onSlide(slide) as each slide arrives.
+ * revision: { instrucciones, anterior } to rewrite an existing draft.
+ * Resolves to { slides, caption }.
+ */
+async function writePiece(ficha, item, engine, { onSlide, revision } = {}) {
+  const prompt = [
+    describeFicha(ficha),
+    '',
+    `Formato: ${item.formato}`,
+    `Red: ${item.red}`,
+    item.campana && `Campaña: ${item.campana}`,
+    `Tema: ${item.tema}`,
+    `Objetivo: ${item.objetivo}`,
+    `Enfoque: ${item.angulo}`,
+    `Estructura (${item.estructura.length} ${{ story: 'pantallas', reel: 'escenas' }[item.formato] || 'slides'}, uno por línea):`,
+    ...item.estructura.map((e, i) => `${i + 1}. ${e}`),
+  ].filter(Boolean);
+  if (revision) {
+    prompt.push('', 'Versión anterior:', revision.anterior, '', `Cambios que pide el cliente: ${revision.instrucciones}`,
+      'Reescribe la pieza aplicando esos cambios y mantén lo que no se pide cambiar.');
+  }
+
+  const slides = [];
+  let caption  = '';
+  let hashtags = [];
+  let pending  = '';     // model text not yet split into complete lines
+  let stopReason = null;
+
+  const handleLine = (line) => {
+    const obj = parseJsonLine(line);
+    if (!obj) return;
+    if (typeof obj.caption === 'string') {
+      caption = obj.caption;
+      if (Array.isArray(obj.hashtags)) {
+        hashtags = obj.hashtags.map(h => '#' + String(h).replace(/^#+/, '').replace(/\s+/g, '')).filter(h => h.length > 1).slice(0, 10);
+      }
+    } else if (obj.headline) {
+      const slide = sanitizeSlide(obj);
+      slides.push(slide);
+      onSlide && onSlide(slide, slides);
+    }
+  };
+
+  ({ stopReason } = await streamText(
+    { system: WRITER_SYSTEM, userText: prompt.join('\n'), maxTokens: 8000 },
+    engine,
+    (chunk) => {
+      pending += chunk;
+      let nl;
+      while ((nl = pending.indexOf('\n')) !== -1) {
+        handleLine(pending.slice(0, nl));
+        pending = pending.slice(nl + 1);
+      }
+    },
+  ));
+  if (pending.trim()) handleLine(pending);
+
+  if (stopReason === 'refusal') {
+    throw new Error('La IA no ha querido generar este contenido. Prueba con otra idea.');
+  }
+  if (!slides.length) {
+    throw new Error('La respuesta de la IA no tenía el formato esperado. Vuelve a intentarlo.');
+  }
+  slides.forEach((s, i) => {          // the CTA button only belongs on the last slide
+    if (i < slides.length - 1) s.cta = null;
+  });
+  return { slides, caption, hashtags };
+}
+
+// Plain-text version of a piece, used as context when revising it.
+function pieceToText(piece) {
+  return piece.slides.map((s, i) => [
+    `${i + 1}. [${s.theme}] ${s.tag ? s.tag + ' · ' : ''}${stripTags(s.headline)}`,
+    s.body ? `   ${stripTags(s.body)}` : '',
+    s.bullets ? s.bullets.map(b => `   • ${stripTags(b)}`).join('\n') : '',
+    s.sticker ? `   Sticker: ${stripTags(s.sticker)}` : '',
+    s.cta ? `   Botón: ${stripTags(s.cta)}` : '',
+  ].filter(Boolean).join('\n')).join('\n') + `\nCaption: ${piece.caption || ''}\nHashtags: ${(piece.hashtags || []).join(' ')}`;
+}
+
+function stripTags(html) {
+  const el = document.createElement('div');
+  el.innerHTML = String(html || '');
+  return el.textContent;
+}
+
+// ── Contact: find prospects and write first emails ─────────────────────────
+const PROSPECT_SYSTEM = `Eres el agente de prospección de VineReach. Buscas clientes B2B para una empresa a partir de su ficha: restaurantes, hoteles, vinotecas, tiendas gourmet o distribuidores que encajen con lo que vende.
+
+Cómo trabajar:
+- Usa web_search para encontrar negocios reales en la zona indicada. Puedes leer sus webs con web_fetch para conocerlos mejor.
+- Elige los que mejor encajan (tipo de cocina, nivel de precio, carta de vinos, estilo) y explica por qué.
+- Solo negocios, nunca particulares. No inventes nada: el email o el teléfono solo si aparecen publicados en su web o ficha pública; si no, null.
+- No repitas los negocios de la lista de excluidos.
+
+Cuando termines, responde SOLO con un objeto JSON, sin markdown:
+{"prospectos": [{"nombre": "...", "tipo": "restaurante|hotel|vinoteca|tienda|distribuidor", "zona": "barrio o ciudad", "web": "URL o null", "email": "email publicado o null", "telefono": "teléfono publicado o null", "por_que": "por qué encaja, máximo 25 palabras", "gancho": "un detalle concreto y verificable del negocio para personalizar el email, máximo 20 palabras", "fuente": "URL donde lo has visto"}]}`;
+
+/**
+ * Finds prospects for a company. request: { zona, tipo, cantidad, excluir[] }
+ */
+async function findProspects(ficha, request, engine, { onStep } = {}) {
+  const userText = [
+    describeFicha(ficha),
+    '',
+    `Zona: ${request.zona || ficha.ubicacion || 'España'}`,
+    `Tipo de cliente: ${request.tipo || 'el que mejor encaje'}`,
+    `Cuántos: ${request.cantidad}`,
+    request.excluir.length ? `Excluidos (ya están en la lista): ${request.excluir.join('; ')}` : '',
+  ].filter(Boolean).join('\n');
+
+  const text = await runWebAgent({ system: PROSPECT_SYSTEM, userText, maxFetch: 4, maxSearch: 5 }, engine, onStep);
+  const result = extractJsonObject(text);
+  if (!result || !Array.isArray(result.prospectos)) {
+    throw new Error('El agente no devolvió una lista de clientes válida. Vuelve a intentarlo.');
+  }
+  const seen = new Set(request.excluir.map(normName));
+  return result.prospectos
+    .filter(p => p && p.nombre && !seen.has(normName(p.nombre)) && seen.add(normName(p.nombre)))
+    .slice(0, request.cantidad)
+    .map(p => ({
+      nombre:   String(p.nombre),
+      tipo:     String(p.tipo || 'restaurante'),
+      zona:     String(p.zona || ''),
+      web:      validUrl(p.web),
+      email:    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email || '') ? p.email : null,
+      telefono: p.telefono ? String(p.telefono) : null,
+      porQue:   String(p.por_que || ''),
+      gancho:   String(p.gancho || ''),
+      fuente:   validUrl(p.fuente),
+    }));
+}
+
+function normName(name) {
+  return String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function validUrl(url) {
+  return /^https?:\/\/\S+$/.test(url || '') ? url : null;
+}
+
+const OUTREACH_SYSTEM = `Eres el comercial de una empresa del sector del vino y la alimentación en España. Escribes el primer email a un posible cliente B2B.
+
+Reglas:
+- Máximo 120 palabras en el cuerpo. Trato de tú, cercano y profesional, como se habla en hostelería.
+- Empieza por el detalle concreto del negocio (el gancho). Nada de «espero que estés bien» ni frases de plantilla.
+- Una sola propuesta concreta y fácil de aceptar (muestras, una cata de 15 minutos, la tarifa para hostelería).
+- Si te dan contenido aprobado de la empresa que encaje, menciónalo como algo que puede ver (p. ej. «te dejo el carrusel donde lo contamos»). Si no encaja ninguno, no lo menciones.
+- Usa solo datos de la ficha. No inventes premios, precios ni clientes.
+- Firma con «[Tu nombre]» y el nombre de la empresa.
+
+Responde SOLO con un objeto JSON, sin markdown:
+{"asunto": "máximo 8 palabras, sin mayúsculas gritonas", "cuerpo": "el email, con \\n para los saltos de línea", "contenido_referido": "tema de la pieza mencionada o null"}`;
+
+/**
+ * Writes the first email to a prospect. revision: { instrucciones, anterior }.
+ */
+async function writeOutreach(ficha, prospect, content, engine, { revision } = {}) {
+  const lines = [
+    describeFicha(ficha),
+    '',
+    `Cliente: ${prospect.nombre} (${prospect.tipo}${prospect.zona ? ', ' + prospect.zona : ''})`,
+    `Por qué encaja: ${prospect.porQue}`,
+    `Gancho: ${prospect.gancho}`,
+    content.length
+      ? `Contenido aprobado de la empresa:\n${content.map(c => `- ${c.formato} en ${c.red}: ${c.tema}`).join('\n')}`
+      : 'Contenido aprobado: ninguno todavía.',
+  ];
+  if (revision) {
+    lines.push('', `Versión anterior:\n${revision.anterior}`, '', `Cambios que pide el cliente: ${revision.instrucciones}`);
+  }
+
+  const { text, stopReason } = await streamText({ system: OUTREACH_SYSTEM, userText: lines.join('\n'), maxTokens: 4000 }, engine);
+  if (stopReason === 'refusal') throw new Error('La IA no ha querido escribir este email.');
+
+  const email = extractJsonObject(text);
+  if (!email || !email.cuerpo) throw new Error('El agente no devolvió un email válido.');
+  return {
+    asunto: String(email.asunto || ''),
+    cuerpo: String(email.cuerpo),
+    contenidoReferido: email.contenido_referido ? String(email.contenido_referido) : null,
+  };
+}
+
+// ── Parsing and safety ─────────────────────────────────────────────────────
+// Tolerant parse of one JSON Lines entry: ignores blank lines, stray fences and commas.
+function parseJsonLine(line) {
+  let t = line.trim();
+  if (!t || t.startsWith('```')) return null;
+  t = t.replace(/,$/, '');
+  const start = t.indexOf('{');
+  const end   = t.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try { return JSON.parse(t.slice(start, end + 1)); } catch { return null; }
+}
+
+// Finds the JSON object in a reply that may carry text or fences around it.
+function extractJsonObject(text) {
+  const start = text.indexOf('{');
+  const end   = text.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try { return JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+}
+
+// Model output is untrusted: escape everything, then re-allow <em> only.
+function safeRich(text) {
+  if (typeof text !== 'string') return '';
+  return esc(text).replace(/&lt;(\/?)em&gt;/g, '<$1em>');
+}
+
+function sanitizeSlide(raw) {
+  const bullets = Array.isArray(raw.bullets) && raw.bullets.length
+    ? raw.bullets.slice(0, 4).map(b => esc(String(b)))
+    : null;
+  return {
+    theme:    ALLOWED_THEMES.includes(raw.theme) ? raw.theme : 'default',
+    tag:      esc(raw.tag || ''),
+    headline: safeRich(raw.headline),
+    body:     bullets ? null : (raw.body ? safeRich(raw.body) : null),
+    bullets,
+    cta:      raw.cta ? esc(raw.cta) : null,
+    sticker:  raw.sticker ? esc(String(raw.sticker)) : null,
+    visual:   typeof raw.visual === 'string' ? raw.visual : '',
+  };
+}
+
+function shortUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.hostname.replace(/^www\./, '') + (u.pathname !== '/' ? u.pathname : '');
+  } catch { return url; }
+}
+
+async function describeApiError(response) {
+  let message = '';
+  try { message = (await response.json())?.error?.message || ''; } catch { /* not JSON */ }
+  switch (response.status) {
+    case 401: return 'La API key no es válida. Revísala en console.anthropic.com.';
+    case 403: return 'Tu API key no tiene permiso para usar este modelo o estas herramientas.';
+    case 429: return 'Has llegado al límite de uso de tu API key. Espera un momento y vuelve a probar.';
+    case 529: return 'La API de Anthropic está saturada ahora mismo. Inténtalo en unos minutos.';
+    default:  return `Error de la API (${response.status})${message ? ': ' + message : ''}.`;
+  }
+}

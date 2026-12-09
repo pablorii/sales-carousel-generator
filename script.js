@@ -1,357 +1,1091 @@
-// ── State ──────────────────────────────────────────────────────────────────
-let currentSlide = 0;
-let totalSlides  = 0;
-let lastGeneratedHTML = '';
-let slideVisuals = [];
-let allSlides    = [];
-let lastCaption  = '';
+// ── VineReach Studio: UI ───────────────────────────────────────────────────
+//
+// Sidebar of companies, a workspace per company with its profile, two orders
+// for the agent (a content plan or a single piece) and an approval queue.
+// Data: store.js. Agent: ai.js. Image/PDF export: export.js.
+
+const ENGINES = {
+  gemini: {
+    storage: 'scg_gemini_key',
+    placeholder: 'API key de Google AI Studio',
+    noKey: 'Crea una API key gratis en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (sin tarjeta). Mientras, puedes explorar la empresa de ejemplo.',
+    withKey: 'Plan gratuito de Gemini: 0 €, con límites diarios. Google puede usar lo que envíes en el plan gratuito para mejorar sus productos. La clave se guarda solo en este navegador.',
+  },
+  claude: {
+    storage: 'scg_api_key',
+    placeholder: 'sk-ant-…',
+    noKey: 'Necesitas una API key de Anthropic (<a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a>). Se paga por uso.',
+    withKey: 'Claude, de pago por uso. Anthropic no entrena con lo que envías por la API. La clave se guarda solo en este navegador.',
+  },
+};
+const ENGINE_STORAGE = 'vr_engine';
+const EXAMPLE_FUENTE  = 'Bodega familiar en Ribera del Duero que elabora tintos de crianza y reserva con uva de viñedos viejos. Vende sobre todo a restaurantes de Madrid y Valladolid, quiere entrar en hoteles y abre su bodega a visitas los fines de semana.';
+const FORMAT_LABEL    = { carousel: 'Carrusel', post: 'Publicación', story: 'Story', reel: 'Reel' };
+const NET_LABEL       = { instagram: 'Instagram', linkedin: 'LinkedIn', tiktok: 'TikTok' };
+const STATUS_GROUPS   = {
+  calendar:  ['writing', 'draft', 'approved', 'published'],
+  pending:   ['writing', 'draft'],
+  approved:  ['approved', 'published'],
+  discarded: ['discarded'],
+};
+
+let busy = false;           // one agent task at a time
+let currentModule = 'atraer';
+let currentTab = 'pending';
+let currentPTab = 'pending';
+let showNewCompany = false;
 
 // ── DOM refs ───────────────────────────────────────────────────────────────
-const generateBtn       = document.getElementById('generate-btn');
-const errorMsg          = document.getElementById('error-msg');
-const carouselWrapper   = document.getElementById('carousel-wrapper');
-const previewActions    = document.getElementById('preview-actions');
-const copyTextBtn       = document.getElementById('copy-text-btn');
-const downloadBtn       = document.getElementById('download-btn');
-const visualDescSection = document.getElementById('visual-desc-section');
-const visualDescText    = document.getElementById('visual-desc-text');
-const captionSection    = document.getElementById('caption-section');
-const captionText       = document.getElementById('caption-text');
-const copyCaptionBtn    = document.getElementById('copy-caption-btn');
+const $ = (id) => document.getElementById(id);
+const errorMsg      = $('error-msg');
+const apiKeyInput   = $('api-key');
+const modeBadge     = $('mode-badge');
+const modeNote      = $('mode-note');
+const forgetKeyBtn  = $('forget-key-btn');
+const companyList   = $('company-list');
+const viewNew       = $('view-new');
+const viewCompany   = $('view-company');
+const fuenteInput   = $('fuente');
+const researchBtn   = $('research-btn');
+const researchLog   = $('research-log');
+const researchSteps = $('research-steps');
+const fichaCard     = $('ficha-card');
+const agentSection  = $('agent-section');
+const agentSteps    = $('agent-steps');
+const pieceList     = $('piece-list');
+const planBtn       = $('plan-btn');
+const oneBtn        = $('one-btn');
+const prosBtn       = $('pros-btn');
+const prospectList  = $('prospect-list');
+
+const PROSPECT_GROUPS = {
+  pending:   ['writing', 'draft'],
+  approved:  ['approved'],
+  sent:      ['sent', 'replied'],
+  discarded: ['discarded'],
+};
 
 // ── Init ───────────────────────────────────────────────────────────────────
 (function init() {
-  const temaInput    = document.getElementById('tema');
-  const productoInput = document.getElementById('producto');
+  Store.recoverInterrupted();
+  if (!Store.companies().length) seedDemoCompany();
 
-  function checkReady() {
-    generateBtn.disabled = !(temaInput.value.trim() && productoInput.value.trim());
-  }
+  const savedEngine = localStorage.getItem(ENGINE_STORAGE);
+  if (ENGINES[savedEngine]) document.querySelector(`input[name="engine"][value="${savedEngine}"]`).checked = true;
+  document.querySelectorAll('input[name="engine"]').forEach(r => r.addEventListener('change', () => {
+    localStorage.setItem(ENGINE_STORAGE, currentProvider());
+    apiKeyInput.value = localStorage.getItem(ENGINES[currentProvider()].storage) || '';
+    updateMode();
+  }));
+  apiKeyInput.value = localStorage.getItem(ENGINES[currentProvider()].storage) || '';
+  apiKeyInput.addEventListener('input', () => {
+    const key = apiKeyInput.value.trim();
+    const storage = ENGINES[currentProvider()].storage;
+    if (key) localStorage.setItem(storage, key);
+    else     localStorage.removeItem(storage);
+    updateMode();
+  });
+  forgetKeyBtn.addEventListener('click', () => {
+    apiKeyInput.value = '';
+    localStorage.removeItem(ENGINES[currentProvider()].storage);
+    updateMode();
+  });
 
-  temaInput.addEventListener('input', checkReady);
-  productoInput.addEventListener('input', checkReady);
+  $('new-company-btn').addEventListener('click', () => { showNewCompany = true; render(); fuenteInput.focus(); });
+  $('load-example-btn').addEventListener('click', () => { fuenteInput.value = EXAMPLE_FUENTE; updateButtons(); });
+  fuenteInput.addEventListener('input', updateButtons);
+  researchBtn.addEventListener('click', createCompany);
 
-  generateBtn.addEventListener('click', generate);
-  copyTextBtn.addEventListener('click', copyAllText);
-  downloadBtn.addEventListener('click', downloadHTML);
-  copyCaptionBtn.addEventListener('click', copyCaption);
+  $('toggle-ficha-btn').addEventListener('click', () => {
+    fichaCard.classList.toggle('hidden');
+    $('toggle-ficha-btn').textContent = fichaCard.classList.contains('hidden') ? 'Ver ficha' : 'Ocultar ficha';
+  });
+  $('delete-company-btn').addEventListener('click', deleteCompany);
+  planBtn.addEventListener('click', runPlan);
+  oneBtn.addEventListener('click', runSingle);
+  $('one-format').addEventListener('change', syncNetworkOptions);
+  syncNetworkOptions();
+
+  document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
+    currentTab = tab.dataset.tab;
+    renderPieces();
+  }));
+  document.querySelectorAll('.ptab').forEach(tab => tab.addEventListener('click', () => {
+    currentPTab = tab.dataset.ptab;
+    renderProspects();
+  }));
+  document.querySelectorAll('.module').forEach(m => m.addEventListener('click', () => {
+    currentModule = m.dataset.module;
+    renderModule();
+  }));
+  prosBtn.addEventListener('click', runProspects);
+  $('export-csv-btn').addEventListener('click', exportProspectsCSV);
+
+  $('export-data-btn').addEventListener('click', () => {
+    saveBlob(new Blob([Store.exportJSON()], { type: 'application/json' }), `vinereach-studio-${new Date().toISOString().slice(0, 10)}.json`);
+  });
+  $('import-data').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try { Store.importJSON(await file.text()); hideError(); render(); }
+    catch (err) { showError(err.message); }
+    e.target.value = '';
+  });
+
+  updateMode();
+  render();
 })();
 
-// ── Generate ───────────────────────────────────────────────────────────────
-function generate() {
-  hideError();
-
-  const tema     = document.getElementById('tema').value.trim();
-  const perfil   = document.getElementById('perfil').value;
-  const producto = document.getElementById('producto').value.trim();
-  const publico  = document.getElementById('publico').value.trim();
-  const b1       = document.getElementById('b1').value.trim();
-  const b2       = document.getElementById('b2').value.trim();
-  const b3       = document.getElementById('b3').value.trim();
-
-  if (!tema)     return showError('Ingresa el tema del carrusel.');
-  if (!producto) return showError('Ingresa el nombre del producto.');
-
-  const slides  = buildSlides({ tema, perfil, producto, publico, b1, b2, b3 });
-  const caption = buildCaption({ tema, perfil, producto, publico, b1, b2, b3 });
-
-  allSlides   = slides;
-  lastCaption = caption;
-
-  renderCarousel(slides, caption);
+function currentProvider() {
+  return document.querySelector('input[name="engine"]:checked').value;
 }
 
-// ── Slide Templates ────────────────────────────────────────────────────────
-function buildSlides({ tema, perfil, producto, publico, b1, b2, b3 }) {
-  const profiles = {
-    'SDR':      { role: 'comercial de bodega',  action: 'agendar más reuniones con hostelería y distribuidores' },
-    'AE':       { role: 'comercial de bodega',  action: 'cerrar más contratos B2B de forma consistente'         },
-    'VP Sales': { role: 'director comercial',   action: 'escalar las ventas B2B de la bodega'                   },
-  };
+function getApiKey() { return apiKeyInput.value.trim(); }
 
-  const p        = profiles[perfil] || profiles['AE'];
-  const audiencia = publico || 'bodegas que venden B2B';
-  const ben1     = b1 || 'Identifica los 20 restaurantes con más probabilidad de compra en tu zona en menos de 10 minutos';
-  const ben2     = b2 || 'Reduce el tiempo de seguimiento de 2 horas al día a menos de 20 minutos con alertas automáticas';
-  const ben3     = b3 || 'Aumenta tu tasa de cierre un 35% con secuencias de contacto personalizadas por tipo de cliente';
+// What ai.js needs to call the chosen model.
+function getEngine() { return { provider: currentProvider(), key: getApiKey() }; }
 
-  return [
-    {
-      theme: 'hook',
-      tag: 'Hilo',
-      headline: 'El 80% de bodegas españolas pierde clientes B2B antes de la segunda reunión. No es el vino. Es el seguimiento.',
-      body: `Lo que los mejores ${esc(p.role)}es ya están haciendo diferente para ${esc(p.action)}.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide de apertura. Fondo degradado púrpura profundo. Titular impactante en blanco y negritas con dato estadístico. Subtítulo en blanco semi-transparente. Número "1/8" en esquina inferior derecha.`,
-    },
-    {
-      theme: 'problem',
-      tag: 'El problema',
-      headline: '¿Por qué un buen vino no basta para cerrar ventas B2B?',
-      body: null,
-      bullets: [
-        'Llamas tres veces. Nadie responde. La oportunidad se enfría sola.',
-        'El restaurante "quedó en hablamos" hace dos semanas. Silencio total.',
-        'Tu Excel de clientes tiene 4 versiones y ninguna es la actualizada.',
-      ],
-      cta: null,
-      visual: `Slide problema. Fondo degradado rojo oscuro. Titular pregunta en blanco. Lista de 3 bullets con ícono ✦ en color acento. Ambiente de tensión y urgencia. Número "2/8" esquina inferior.`,
-    },
-    {
-      theme: 'problem',
-      tag: 'El costo',
-      headline: 'Cada semana sin sistema es vino en la bodega, no en la carta.',
-      body: `Un ${esc(p.role)} sin proceso pierde entre 3 y 5 oportunidades al mes sin saberlo. No es falta de producto — es falta de seguimiento estructurado.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide de agitación. Fondo degradado rojo intenso. Titular de impacto en grande. Cuerpo de texto en blanco semi-transparente con cifra concreta. Sensación de urgencia y consecuencias reales. Número "3/8" esquina inferior.`,
-    },
-    {
-      theme: 'solution',
-      tag: 'La solución',
-      headline: `Presentamos <em>${esc(producto)}</em>`,
-      body: `Diseñado para ${esc(audiencia)} que quieren ${esc(p.action)} de forma consistente — sin depender de la memoria ni del Excel.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide solución. Fondo degradado verde oscuro. Nombre del producto "${producto}" resaltado en color acento púrpura. Subtítulo descriptivo en blanco semi-transparente. Ambiente de alivio y posibilidad. Número "4/8" esquina inferior.`,
-    },
-    {
-      theme: 'feature',
-      tag: 'Beneficio #1',
-      headline: esc(ben1),
-      body: `Con ${esc(producto)}, dejas de adivinar y empiezas a priorizar. El tiempo de prospección se divide. Los resultados se multiplican.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide beneficio 1. Fondo degradado azul oscuro. Beneficio concreto con cifras como titular grande en blanco. Una línea de impacto como cuerpo. Número "5/8" esquina inferior.`,
-    },
-    {
-      theme: 'feature',
-      tag: 'Beneficio #2',
-      headline: esc(ben2),
-      body: `Sin ${esc(producto)}, el seguimiento te come el día. Con él, cada contacto llega en el momento exacto — y sabes cuándo volver a llamar antes de que el cliente te olvide.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide beneficio 2. Fondo degradado azul profundo. Segundo beneficio con cifra como titular principal. Cuerpo que pinta la diferencia antes/después. Número "6/8" esquina inferior.`,
-    },
-    {
-      theme: 'feature',
-      tag: 'Beneficio #3',
-      headline: esc(ben3),
-      body: 'Esto es lo que separa a las bodegas que crecen de las que repiten el mismo ciclo cada temporada. No es la añada — es el proceso.',
-      bullets: null,
-      cta: null,
-      visual: `Slide beneficio 3. Fondo degradado índigo/púrpura. Tercer beneficio con cifra porcentual como titular. Mensaje de diferenciación bodega ganadora vs. perdedora. Número "7/8" esquina inferior.`,
-    },
-    {
-      theme: 'cta',
-      tag: 'Tu próximo paso',
-      headline: '¿Tu bodega vende B2B pero pierdes oportunidades en el seguimiento?',
-      body: 'VineReach es el agente de ventas que identifica restaurantes y hoteles con alto potencial, los enriquece con datos reales, y genera el outreach personalizado. Todo automático.<br><br>Esto es la Fase 1 (contenido). Las Fases 2 y 3 automatizan la prospección y el reporting.<br><br>¿Quieres verlo en acción? Escríbeme en comentarios o visita [GitHub link]',
-      bullets: null,
-      cta: null,
-      visual: `Slide CTA. Fondo degradado púrpura intenso. Pregunta directa al lector como titular. Tres bloques de texto: propuesta de valor, roadmap de fases, llamada a acción. Número "8/8" esquina inferior.`,
-    },
-  ];
+// Only offer the networks where the chosen format exists.
+function syncNetworkOptions() {
+  const allowed = FORMATS[$('one-format').value].redes;
+  const select = $('one-network');
+  [...select.options].forEach(o => { o.disabled = !allowed.includes(o.value); });
+  if (!allowed.includes(select.value)) select.value = allowed[0];
 }
 
-function buildCaption({ tema, perfil, producto, publico, b1, b2, b3 }) {
-  const ben1    = b1 || 'Identifica los 20 restaurantes con más probabilidad de compra en tu zona';
-  const ben2    = b2 || 'Reduce el tiempo de seguimiento de 2 horas a menos de 20 minutos';
-  const ben3    = b3 || 'Aumenta tu tasa de cierre un 35% con secuencias personalizadas';
-  const hashtag = producto.toLowerCase().replace(/\s+/g, '');
+function updateMode() {
+  const ai = !!getApiKey();
+  const engine = ENGINES[currentProvider()];
+  modeBadge.textContent = ai ? 'Agente activo' : 'Modo demo';
+  modeBadge.dataset.mode = ai ? 'ai' : 'demo';
+  apiKeyInput.placeholder = engine.placeholder;
+  modeNote.innerHTML = ai ? engine.withKey : engine.noKey;
+  forgetKeyBtn.classList.toggle('hidden', !ai);
+  updateButtons();
+}
 
-  return `📌 ${tema}
+function updateButtons() {
+  const ai = !!getApiKey();
+  researchBtn.disabled = busy || !ai || !fuenteInput.value.trim();
+  planBtn.disabled = busy || !ai;
+  oneBtn.disabled  = busy || !ai;
+  prosBtn.disabled = busy || !ai;
+  [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.title = ai ? '' : 'Añade tu API key (Gemini es gratis) para usar el agente');
+}
 
-Si vendes vino B2B y el seguimiento te cuesta clientes, este carrusel es para ti.
-
-8 slides con lo que los mejores comerciales de bodega ya están haciendo diferente usando ${producto}.
-
-Lo que vas a ver:
-✅ ${ben1}
-✅ ${ben2}
-✅ ${ben3}
-
-¿Cuál es tu mayor reto vendiendo B2B? Cuéntame en los comentarios 👇
-
-#ventas #bodega #vinoespañol #ventasB2B #hostelería #${hashtag} #salesstrategy`;
+function setBusy(on) {
+  busy = on;
+  [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.classList.toggle('loading', on && b.dataset.running === '1'));
+  updateButtons();
 }
 
 // ── Render ─────────────────────────────────────────────────────────────────
-function renderCarousel(slides, caption) {
-  totalSlides  = slides.length;
-  currentSlide = 0;
-  slideVisuals = slides.map(s => s.visual || '');
+function render() {
+  const company = Store.active();
+  renderCompanyList();
 
-  const slidesHTML = slides.map((s, i) => buildSlideHTML(s, i, totalSlides)).join('');
+  const showNew = showNewCompany || !company;
+  viewNew.classList.toggle('hidden', !showNew);
+  viewCompany.classList.toggle('hidden', showNew);
+  if (!showNew) researchLog.classList.add('hidden');
+  if (showNew) return;
 
-  carouselWrapper.innerHTML = `
-<div class="carousel-container">
-  <div class="carousel-track" id="track">${slidesHTML}</div>
-</div>
-<nav class="carousel-nav">
-  <button class="nav-btn" id="prev-btn" disabled>&#8592;</button>
-  <div class="dots" id="dots">${buildDots(totalSlides)}</div>
-  <button class="nav-btn" id="next-btn">&#8594;</button>
-</nav>`;
-
-  previewActions.classList.remove('hidden');
-
-  document.getElementById('prev-btn').addEventListener('click', () => goTo(currentSlide - 1));
-  document.getElementById('next-btn').addEventListener('click', () => goTo(currentSlide + 1));
-  document.querySelectorAll('.dot').forEach((d, i) => d.addEventListener('click', () => goTo(i)));
-
-  updateVisualDesc(0);
-  visualDescSection.classList.remove('hidden');
-
-  captionText.textContent = caption;
-  captionSection.classList.remove('hidden');
-
-  lastGeneratedHTML = buildExportHTML(slides);
+  $('company-name').textContent = company.ficha.nombre;
+  $('company-summary').textContent = [company.ficha.ubicacion, company.ficha.resumen].filter(Boolean).join(' · ');
+  fichaCard.innerHTML = fichaHTML(company);
+  fichaCard.classList.add('hidden');
+  $('toggle-ficha-btn').textContent = 'Ver ficha';
+  $('net-instagram').checked = company.redes.includes('instagram');
+  $('net-tiktok').checked    = company.redes.includes('tiktok');
+  $('net-linkedin').checked  = company.redes.includes('linkedin');
+  $('pros-zone').value = '';
+  $('pros-zone').placeholder = `Zona: ${company.ficha.ubicacion || 'Madrid centro, Valladolid…'}`;
+  renderModule();
 }
 
-function updateVisualDesc(index) {
-  visualDescText.textContent = slideVisuals[index] || '';
+function renderModule() {
+  document.querySelectorAll('.module').forEach(m => m.classList.toggle('active', m.dataset.module === currentModule));
+  for (const mod of ['atraer', 'contactar', 'medir']) {
+    $(`mod-${mod}`).classList.toggle('hidden', mod !== currentModule);
+  }
+  if (currentModule === 'atraer') renderPieces();
+  if (currentModule === 'contactar') renderProspects();
+  if (currentModule === 'medir') renderMetrics();
+}
+
+function renderCompanyList() {
+  const active = Store.active();
+  companyList.innerHTML = '';
+  for (const c of Store.companies()) {
+    const pending = Store.pieces(c.id, ['draft', 'writing']).length + Store.prospects(c.id, ['draft', 'writing']).length;
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.className = 'company-item' + (active && c.id === active.id && !showNewCompany ? ' active' : '');
+    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.demo ? ' <em class="demo-tag">demo</em>' : ''}</span>${pending ? `<span class="count">${pending}</span>` : ''}`;
+    btn.addEventListener('click', () => { showNewCompany = false; Store.setActive(c.id); hideError(); render(); });
+    li.appendChild(btn);
+    companyList.appendChild(li);
+  }
+}
+
+function fichaHTML(company) {
+  const f = company.ficha;
+  const list = (items) => items.length ? `<ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : '—';
+  const sources = f.fuentes.map(url => {
+    const safe = /^https?:\/\//.test(url) ? esc(url) : '#';
+    return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(url))}</a>`;
+  }).join(' · ');
+  return `
+<div class="brief-title">Ficha de la empresa</div>
+<dl>
+  <dt>Tono</dt><dd>${esc(f.tono || '—')}</dd>
+  <dt>Públicos</dt><dd>${esc(f.publicos.join(', ') || '—')}</dd>
+  <dt>Productos</dt><dd>${list(f.productos)}</dd>
+  <dt>Datos reales</dt><dd>${list(f.datos)}</dd>
+  <dt>Temas</dt><dd>${list(f.temas)}</dd>
+  ${sources ? `<dt>Fuentes</dt><dd class="brief-sources">${sources}</dd>` : ''}
+</dl>`;
+}
+
+function renderPieces() {
+  const company = Store.active();
+  if (!company) return;
+  for (const [tab, statuses] of Object.entries(STATUS_GROUPS)) {
+    $(`count-${tab}`).textContent = Store.pieces(company.id, statuses).length;
+  }
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === currentTab));
+
+  const pieces = Store.pieces(company.id, STATUS_GROUPS[currentTab]).sort(bySchedule);
+  pieceList.innerHTML = '';
+  if (!pieces.length) {
+    const empty = {
+      calendar:  'El calendario está vacío. Pide al agente un calendario de contenido.',
+      pending:   'No hay nada pendiente. Pide un calendario o una pieza suelta.',
+      approved:  'Aún no has aprobado nada.',
+      discarded: 'No hay piezas descartadas.',
+    }[currentTab];
+    pieceList.innerHTML = `<p class="empty">${empty}</p>`;
+    return;
+  }
+  if (currentTab === 'calendar') return renderCalendar(pieces);
+  pieces.forEach(p => pieceList.appendChild(pieceCard(p, company)));
+}
+
+function bySchedule(a, b) {
+  return `${a.fecha || '9999'} ${a.hora || ''} ${a.createdAt}`.localeCompare(`${b.fecha || '9999'} ${b.hora || ''} ${b.createdAt}`);
+}
+
+function formatDay(iso, long = false) {
+  const d = new Date(`${iso}T12:00:00`);
+  return d.toLocaleDateString('es-ES', long
+    ? { weekday: 'long', day: 'numeric', month: 'long' }
+    : { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+function renderCalendar(pieces) {
+  const byDay = {};
+  pieces.forEach(p => { (byDay[p.fecha || 'sin fecha'] = byDay[p.fecha || 'sin fecha'] || []).push(p); });
+  const statusLabel = { writing: 'Escribiendo', draft: 'Pendiente', approved: 'Aprobada', published: 'Publicada' };
+
+  pieceList.innerHTML = Object.entries(byDay).map(([day, items]) => `
+<section class="cal-day">
+  <h3 class="cal-date">${day === 'sin fecha' ? 'Sin fecha' : esc(formatDay(day, true))}</h3>
+  ${items.map(p => `
+  <button class="cal-row" data-id="${p.id}" title="${esc(p.motivoHora || '')}">
+    <span class="cal-time">${esc(p.hora || '—')}</span>
+    <span class="pill">${FORMAT_LABEL[p.formato]}</span>
+    <span class="pill net-${p.red}">${NET_LABEL[p.red]}</span>
+    <span class="cal-topic">${esc(p.tema)}</span>
+    <span class="pill status-${p.status}">${statusLabel[p.status]}</span>
+  </button>`).join('')}
+</section>`).join('');
+
+  pieceList.querySelectorAll('.cal-row').forEach(row => row.addEventListener('click', () => {
+    const piece = Store.piece(row.dataset.id);
+    currentTab = ['approved', 'published'].includes(piece.status) ? 'approved' : 'pending';
+    renderPieces();
+    const card = pieceList.querySelector(`[data-piece="${piece.id}"]`);
+    if (card) { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); card.classList.add('flash'); }
+  }));
+}
+
+function refreshPieceCard(piece) {
+  const company = Store.company(piece.companyId);
+  const old = pieceList.querySelector(`[data-piece="${piece.id}"]`);
+  if (old && company && Store.active()?.id === company.id) old.replaceWith(pieceCard(piece, company));
+}
+
+// ── Piece card ─────────────────────────────────────────────────────────────
+function pieceCard(piece, company) {
+  const card = document.createElement('article');
+  card.className = 'piece';
+  card.dataset.piece = piece.id;
+
+  const statusLabel = {
+    writing: 'Escribiendo…', draft: 'Pendiente', approved: 'Aprobada',
+    published: 'Publicada', discarded: 'Descartada',
+  }[piece.status];
+
+  card.innerHTML = `
+<div class="piece-head">
+  <div class="piece-tags">
+    ${piece.fecha ? `<span class="pill when" title="${esc(piece.motivoHora ? 'Hora sugerida: ' + piece.motivoHora : 'Hora sugerida')}">${esc(formatDay(piece.fecha))} · ${esc(piece.hora || '')}</span>` : ''}
+    <span class="pill">${FORMAT_LABEL[piece.formato]}</span>
+    <span class="pill net-${piece.red}">${NET_LABEL[piece.red]}</span>
+    <span class="pill status-${piece.status}">${statusLabel}</span>
+  </div>
+  <h3 class="piece-title">${esc(piece.tema)}</h3>
+  ${piece.objetivo ? `<p class="piece-goal">${esc(piece.objetivo)}${piece.campana ? ` · Campaña: ${esc(piece.campana)}` : ''}</p>` : ''}
+</div>
+<div class="piece-body">
+  <div class="piece-preview"></div>
+  <div class="piece-side">
+    <div class="section-label">${piece.formato === 'story' ? 'Nota para publicar' : 'Caption'}</div>
+    <pre class="caption-box">${esc(piece.caption || (piece.status === 'writing' ? '…' : ''))}</pre>
+    ${(piece.hashtags || []).length ? `<div class="hashtags">${piece.hashtags.map(h => `<span>${esc(h)}</span>`).join('')}</div>` : ''}
+    <div class="piece-actions"></div>
+    <div class="revise hidden">
+      <input type="text" placeholder="Qué cambiar: más corto, otro gancho, menciona la cata del sábado…" />
+      <button class="btn-secondary btn-sm">Enviar al agente</button>
+    </div>
+  </div>
+</div>`;
+
+  mountCarousel(card.querySelector('.piece-preview'), piece);
+
+  const actions = card.querySelector('.piece-actions');
+  const add = (label, handler, cls = '') => {
+    const b = document.createElement('button');
+    b.className = `btn-secondary btn-sm ${cls}`;
+    b.textContent = label;
+    b.disabled = piece.status === 'writing';
+    b.addEventListener('click', () => handler(b));
+    actions.appendChild(b);
+    return b;
+  };
+
+  if (piece.status === 'draft' || piece.status === 'writing') {
+    add('Aprobar', () => setStatus(piece, 'approved'), 'btn-highlight');
+    add('Pedir cambios', () => {
+      const box = card.querySelector('.revise');
+      box.classList.toggle('hidden');
+      box.querySelector('input').focus();
+    });
+    add('Descartar', () => setStatus(piece, 'discarded'));
+  } else if (piece.status === 'approved' || piece.status === 'published') {
+    if (piece.formato === 'reel') {
+      add('Descargar guion', () => downloadScript(piece, company), 'btn-highlight');
+    } else {
+      add(piece.slides.length > 1 ? 'Descargar imágenes' : 'Descargar imagen', (b) => downloadImages(piece, company, b), 'btn-highlight');
+    }
+    if (piece.red === 'linkedin' && ['carousel', 'post'].includes(piece.formato)) add('PDF', (b) => downloadPDF(piece, company, b));
+    add('Copiar caption', (b) => copyText(fullCaption(piece), b));
+    if (piece.status === 'approved') add('Marcar publicada', () => setStatus(piece, 'published'));
+    add('Volver a pendientes', () => setStatus(piece, 'draft'));
+  } else {
+    add('Recuperar', () => setStatus(piece, 'draft'));
+    add('Borrar', () => { Store.removePiece(piece.id); renderPieces(); renderCompanyList(); });
+  }
+
+  const revise = card.querySelector('.revise');
+  const send = () => {
+    const text = revise.querySelector('input').value.trim();
+    if (text) revisePiece(piece.id, text);
+  };
+  revise.querySelector('button').addEventListener('click', send);
+  revise.querySelector('input').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+
+  return card;
+}
+
+function setStatus(piece, status) {
+  Store.updatePiece(piece.id, { status });
+  renderPieces();
+  renderCompanyList();
+}
+
+// Small self-contained carousel for one piece.
+function mountCarousel(container, piece) {
+  const slides = piece.slides;
+  if (!slides.length) {
+    container.innerHTML = `<div class="placeholder small"><div class="placeholder-icon spinning">⟳</div><p>Escribiendo…</p></div>`;
+    return;
+  }
+  let current = Math.min(container._current || 0, slides.length - 1);
+  container.innerHTML = `
+<div class="carousel-container fmt-${piece.formato}">
+  <div class="carousel-track">${slides.map((s, i) => buildSlideHTML(s, i, slides.length)).join('')}</div>
+</div>
+${slides.length > 1 ? `<nav class="carousel-nav">
+  <button class="nav-btn prev" aria-label="Anterior">&#8592;</button>
+  <div class="dots">${slides.map((_, i) => `<div class="dot" data-i="${i}"></div>`).join('')}</div>
+  <button class="nav-btn next" aria-label="Siguiente">&#8594;</button>
+</nav>` : ''}
+<p class="visual-note"></p>`;
+
+  const track = container.querySelector('.carousel-track');
+  const note  = container.querySelector('.visual-note');
+  const go = (i) => {
+    if (i < 0 || i >= slides.length) return;
+    current = i;
+    container._current = i;
+    track.style.transform = `translateX(-${i * 100}%)`;
+    container.querySelectorAll('.dot').forEach((d, j) => d.classList.toggle('active', j === i));
+    const prev = container.querySelector('.prev');
+    const next = container.querySelector('.next');
+    if (prev) prev.disabled = i === 0;
+    if (next) next.disabled = i === slides.length - 1;
+    note.textContent = slides[i].visual ? `Visual: ${slides[i].visual}` : '';
+  };
+  container.querySelector('.prev')?.addEventListener('click', () => go(current - 1));
+  container.querySelector('.next')?.addEventListener('click', () => go(current + 1));
+  container.querySelectorAll('.dot').forEach(d => d.addEventListener('click', () => go(Number(d.dataset.i))));
+  go(current);
 }
 
 function buildSlideHTML(s, index, total) {
   const tag      = s.tag      ? `<div class="slide-tag">${s.tag}</div>` : '';
   const headline = s.headline ? `<h2 class="slide-headline">${s.headline}</h2>` : '';
   let content    = '';
-
   if (Array.isArray(s.bullets) && s.bullets.length) {
     content = `<ul class="slide-bullets">${s.bullets.map(b => `<li>${b}</li>`).join('')}</ul>`;
   } else if (s.body) {
     content = `<p class="slide-body">${s.body}</p>`;
   }
-
+  const sticker = s.sticker ? `<div class="slide-sticker">${s.sticker}</div>` : '';
   const cta     = s.cta     ? `<div class="slide-cta-btn">${s.cta}</div>` : '';
-  const counter = `<div class="slide-counter">${index + 1} / ${total}</div>`;
-
-  return `<div class="slide" data-theme="${s.theme || 'default'}">${tag}${headline}${content}${cta}${counter}</div>`;
+  const counter = total > 1 ? `<div class="slide-counter">${index + 1} / ${total}</div>` : '';
+  return `<div class="slide" data-theme="${s.theme || 'default'}">${tag}${headline}${content}${sticker}${cta}${counter}</div>`;
 }
 
-function buildDots(count) {
-  return Array.from({ length: count }, (_, i) =>
-    `<div class="dot${i === 0 ? ' active' : ''}" data-index="${i}"></div>`
-  ).join('');
+// ── Agent tasks ────────────────────────────────────────────────────────────
+function logTo(list, text, state = 'done') {
+  const li = document.createElement('li');
+  li.textContent = text;
+  li.dataset.state = state;
+  list.appendChild(li);
+  return li;
 }
 
-function goTo(index) {
-  if (index < 0 || index >= totalSlides) return;
-  currentSlide = index;
-  document.getElementById('track').style.transform = `translateX(-${currentSlide * 100}%)`;
-  document.getElementById('prev-btn').disabled = currentSlide === 0;
-  document.getElementById('next-btn').disabled = currentSlide === totalSlides - 1;
-  document.querySelectorAll('.dot').forEach((d, i) => d.classList.toggle('active', i === currentSlide));
-  updateVisualDesc(currentSlide);
+async function runTask(button, task) {
+  if (busy) return;
+  hideError();
+  button.dataset.running = '1';
+  setBusy(true);
+  try {
+    await task();
+  } catch (err) {
+    console.error(err);
+    showError(err.message || 'Algo ha fallado.');
+  } finally {
+    button.dataset.running = '';
+    setBusy(false);
+  }
 }
 
-// ── Export ─────────────────────────────────────────────────────────────────
-function buildExportHTML(slides) {
-  const slidesHTML = slides.map((s, i) => buildSlideHTML(s, i, slides.length)).join('');
-  return `<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Sales Carousel</title>
-<style>
-*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-body{background:#0f0f13;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:1rem}
-.carousel-container{position:relative;overflow:hidden;border-radius:10px;background:#111;width:100%;max-width:580px}
-.carousel-track{display:flex;transition:transform .4s cubic-bezier(.4,0,.2,1)}
-.slide{min-width:100%;min-height:360px;display:flex;flex-direction:column;justify-content:center;padding:2.5rem 2.8rem;position:relative;overflow:hidden}
-.slide::before{content:'';position:absolute;width:280px;height:280px;border-radius:50%;background:rgba(255,255,255,.03);top:-80px;right:-80px;pointer-events:none}
-.slide[data-theme=hook]{background:linear-gradient(135deg,#1a0a2e,#2d1654)}
-.slide[data-theme=problem]{background:linear-gradient(135deg,#1a0e0a,#2e1710)}
-.slide[data-theme=solution]{background:linear-gradient(135deg,#0a1a14,#0e2e20)}
-.slide[data-theme=feature]{background:linear-gradient(135deg,#0d0d2a,#141440)}
-.slide[data-theme=proof]{background:linear-gradient(135deg,#0a1520,#102030)}
-.slide[data-theme=cta]{background:linear-gradient(135deg,#1a0830,#3a0f6e)}
-.slide[data-theme=default]{background:linear-gradient(135deg,#141420,#1c1c30)}
-.slide-tag{font-size:.7rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:rgba(255,255,255,.45);margin-bottom:.9rem}
-.slide-headline{font-size:clamp(1.3rem,4vw,1.9rem);font-weight:800;line-height:1.2;color:#fff;margin-bottom:.9rem}
-.slide-headline em{color:#a89af7;font-style:normal}
-.slide-body{font-size:.97rem;color:rgba(255,255,255,.72);line-height:1.65}
-.slide-bullets{list-style:none;display:flex;flex-direction:column;gap:.5rem}
-.slide-bullets li{display:flex;align-items:flex-start;gap:.6rem;font-size:.93rem;color:rgba(255,255,255,.78)}
-.slide-bullets li::before{content:'✦';color:#a89af7;font-size:.65rem;margin-top:.35rem;flex-shrink:0}
-.slide-cta-btn{display:inline-block;margin-top:1.4rem;padding:.7rem 1.8rem;background:linear-gradient(135deg,#7c6af7,#a89af7);color:#fff;border-radius:50px;font-weight:700;font-size:.95rem}
-.slide-counter{position:absolute;bottom:1.1rem;right:1.4rem;font-size:.72rem;color:rgba(255,255,255,.3);font-weight:600}
-.carousel-nav{display:flex;justify-content:space-between;align-items:center;padding:.75rem .5rem 0;max-width:580px;margin:0 auto}
-.nav-btn{background:#22222e;border:1px solid #2e2e3e;color:#e8e8f0;width:36px;height:36px;border-radius:50%;font-size:1rem;cursor:pointer;display:flex;align-items:center;justify-content:center}
-.nav-btn:hover{background:#7c6af7;border-color:#7c6af7}
-.nav-btn:disabled{opacity:.3;cursor:default}
-.dots{display:flex;gap:6px;align-items:center}
-.dot{width:7px;height:7px;border-radius:50%;background:#2e2e3e;cursor:pointer;transition:background .2s,transform .2s}
-.dot.active{background:#7c6af7;transform:scale(1.3)}
-</style>
-</head>
-<body>
-<div style="width:100%;max-width:580px">
-  <div class="carousel-container">
-    <div class="carousel-track" id="track">${slidesHTML}</div>
-  </div>
-  <nav class="carousel-nav">
-    <button class="nav-btn" id="prev-btn" disabled>&#8592;</button>
-    <div class="dots" id="dots">${buildDots(slides.length)}</div>
-    <button class="nav-btn" id="next-btn">&#8594;</button>
-  </nav>
-</div>
-<script>
-let cur=0,tot=${slides.length};
-function goTo(i){if(i<0||i>=tot)return;cur=i;document.getElementById('track').style.transform='translateX(-'+cur*100+'%)';document.getElementById('prev-btn').disabled=cur===0;document.getElementById('next-btn').disabled=cur===tot-1;document.querySelectorAll('.dot').forEach((d,j)=>d.classList.toggle('active',j===cur));}
-document.getElementById('prev-btn').addEventListener('click',()=>goTo(cur-1));
-document.getElementById('next-btn').addEventListener('click',()=>goTo(cur+1));
-document.querySelectorAll('.dot').forEach((d,i)=>d.addEventListener('click',()=>goTo(i)));
-<\/script>
-</body>
-</html>`;
-}
+function createCompany() {
+  const fuente = fuenteInput.value.trim();
+  const apiKey = getEngine();
+  if (!fuente || !apiKey.key) return;
 
-// ── Copy / Download ────────────────────────────────────────────────────────
-function copyAllText() {
-  if (!allSlides.length) return;
-
-  let text = '';
-  allSlides.forEach((s, i) => {
-    text += `=== SLIDE ${i + 1} ===\n`;
-    if (s.tag)      text += `Tag: ${s.tag}\n`;
-    if (s.headline) text += `Titular: ${s.headline.replace(/<[^>]+>/g, '')}\n`;
-    if (s.body)     text += `Copy: ${s.body.replace(/<[^>]+>/g, '')}\n`;
-    if (s.bullets)  text += `Bullets:\n${s.bullets.map(b => `  • ${b}`).join('\n')}\n`;
-    if (s.cta)      text += `CTA: ${s.cta.replace(/<[^>]+>/g, '')}\n`;
-    if (s.visual)   text += `Visual: ${s.visual}\n`;
-    text += '\n';
+  runTask(researchBtn, async () => {
+    researchSteps.innerHTML = '';
+    researchLog.classList.remove('hidden');
+    viewNew.after(researchLog);
+    logTo(researchSteps, /^https?:\/\//.test(fuente) ? 'Empiezo por la web que me has dado' : 'Analizo la descripción y busco la empresa');
+    const working = logTo(researchSteps, 'Investigando…', 'active');
+    try {
+      const ficha = await researchCompany(fuente, apiKey, {
+        onStep: (text) => {
+          const li = document.createElement('li');
+          li.textContent = text;
+          li.dataset.state = 'done';
+          working.before(li);
+        },
+      });
+      working.textContent = `Ficha de ${ficha.nombre} lista`;
+      working.dataset.state = 'done';
+      Store.addCompany({ fuente, ficha });
+      currentModule = 'atraer';
+      fuenteInput.value = '';
+      showNewCompany = false;
+      render();
+    } catch (err) {
+      working.textContent = 'No se pudo completar la investigación';
+      working.dataset.state = 'error';
+      throw err;
+    }
   });
+}
 
-  if (lastCaption) {
-    text += `=== CAPTION LINKEDIN ===\n${lastCaption}\n`;
+function deleteCompany() {
+  const company = Store.active();
+  if (!company) return;
+  const n = Store.pieces(company.id).length;
+  if (!confirm(`¿Eliminar ${company.ficha.nombre} y sus ${n} piezas? No se puede deshacer.`)) return;
+  Store.removeCompany(company.id);
+  render();
+}
+
+function selectedNetworks(company) {
+  const redes = [];
+  if ($('net-instagram').checked) redes.push('instagram');
+  if ($('net-linkedin').checked)  redes.push('linkedin');
+  if ($('net-tiktok').checked)    redes.push('tiktok');
+  if (!redes.length) throw new Error('Elige al menos una red.');
+  Store.updateCompany(company.id, { redes });
+  return redes;
+}
+
+function runPlan() {
+  const company = Store.active();
+  if (!company) return;
+  runTask(planBtn, async () => {
+    const redes = selectedNetworks(company);
+    await planAndWrite(company, {
+      piezas: Number($('plan-count').value),
+      dias: Number($('plan-days').value),
+      campana: $('plan-goal').value.trim(),
+      redes,
+    });
+  });
+}
+
+function runSingle() {
+  const company = Store.active();
+  if (!company) return;
+  runTask(oneBtn, async () => {
+    await planAndWrite(company, {
+      piezas: 1,
+      formato: $('one-format').value,
+      red: $('one-network').value,
+      dias: 7,
+      idea: $('one-idea').value.trim(),
+      redes: company.redes,
+    });
+    $('one-idea').value = '';
+  });
+}
+
+// Plans pieces for one company and writes each into its queue.
+async function planAndWrite(company, request) {
+  const apiKey = getEngine();
+  agentSteps.innerHTML = '';
+  agentSection.classList.remove('hidden');
+  currentTab = 'pending';
+  renderPieces();
+
+  const planning = logTo(agentSteps, `Planificando para ${company.ficha.nombre}${request.campana ? ` con el objetivo «${request.campana}»` : ''}…`, 'active');
+  const plan = await planContent(company.ficha, request, Store.recentTopics(company.id), apiKey);
+  planning.textContent = plan.length === 1
+    ? `Plan: ${FORMAT_LABEL[plan[0].formato].toLowerCase()} para ${NET_LABEL[plan[0].red]}`
+    : `Plan: ${plan.length} piezas (${summarizePlan(plan)})`;
+  planning.dataset.state = 'done';
+
+  // Every piece goes to the queue first, so the whole plan is visible at once.
+  const queued = plan.map(item => Store.addPiece(company.id, { ...item, status: 'writing' }));
+  renderPieces();
+  renderCompanyList();
+
+  let failures = 0;
+  for (const [i, piece] of queued.entries()) {
+    const step = logTo(agentSteps, `Escribiendo ${i + 1} de ${queued.length}: ${piece.tema}`, 'active');
+    try {
+      const result = await writePiece(company.ficha, piece, apiKey, {
+        onSlide: (_, soFar) => {
+          Store.updatePiece(piece.id, { slides: [...soFar] });
+          refreshPieceCard(Store.piece(piece.id));
+        },
+      });
+      Store.updatePiece(piece.id, { ...result, status: 'draft' });
+      step.dataset.state = 'done';
+    } catch (err) {
+      failures++;
+      Store.removePiece(piece.id);
+      step.textContent += ` (${err.message})`;
+      step.dataset.state = 'error';
+    }
+    refreshPieceCard(Store.piece(piece.id) || piece);
+    renderPieces();
+    renderCompanyList();
   }
 
-  navigator.clipboard.writeText(text).then(() => {
-    copyTextBtn.textContent = 'Copiado ✓';
-    setTimeout(() => { copyTextBtn.textContent = 'Copiar todo'; }, 2000);
+  logTo(agentSteps, failures
+    ? `Terminado con ${failures} pieza(s) sin escribir. El resto está en Pendientes.`
+    : 'Todo listo en Pendientes para que lo revises');
+}
+
+function summarizePlan(plan) {
+  const counts = {};
+  plan.forEach(p => { counts[p.formato] = (counts[p.formato] || 0) + 1; });
+  return Object.entries(counts).map(([f, n]) => `${n} ${FORMAT_LABEL[f].toLowerCase()}${n > 1 ? (f === 'post' ? 'es' : 's') : ''}`).join(', ');
+}
+
+function revisePiece(pieceId, instrucciones) {
+  const piece = Store.piece(pieceId);
+  const company = piece && Store.company(piece.companyId);
+  if (!piece || !company) return;
+  if (!getApiKey()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
+
+  runTask(oneBtn, async () => {
+    agentSteps.innerHTML = '';
+    agentSection.classList.remove('hidden');
+    const step = logTo(agentSteps, `Aplicando cambios a «${piece.tema}»`, 'active');
+    const anterior = pieceToText(piece);
+    const backup = { slides: piece.slides, caption: piece.caption };
+    Store.updatePiece(piece.id, { status: 'writing', slides: [], caption: '' });
+    refreshPieceCard(Store.piece(piece.id));
+    try {
+      const result = await writePiece(company.ficha, piece, getEngine(), {
+        revision: { instrucciones, anterior },
+        onSlide: (_, soFar) => {
+          Store.updatePiece(piece.id, { slides: [...soFar] });
+          refreshPieceCard(Store.piece(piece.id));
+        },
+      });
+      const history = [...(piece.history || []), { at: new Date().toISOString(), instrucciones }];
+      Store.updatePiece(piece.id, { ...result, status: 'draft', history });
+      step.dataset.state = 'done';
+    } catch (err) {
+      Store.updatePiece(piece.id, { ...backup, status: 'draft' });
+      step.dataset.state = 'error';
+      throw err;
+    } finally {
+      renderPieces();
+    }
   });
 }
 
-function copyCaption() {
-  if (!lastCaption) return;
-  navigator.clipboard.writeText(lastCaption).then(() => {
-    copyCaptionBtn.textContent = 'Copiado ✓';
-    setTimeout(() => { copyCaptionBtn.textContent = 'Copiar'; }, 2000);
+// ── Contactar: prospects and first emails ──────────────────────────────────
+function renderProspects() {
+  const company = Store.active();
+  if (!company) return;
+  for (const [tab, statuses] of Object.entries(PROSPECT_GROUPS)) {
+    $(`pcount-${tab}`).textContent = Store.prospects(company.id, statuses).length;
+  }
+  document.querySelectorAll('.ptab').forEach(t => t.classList.toggle('active', t.dataset.ptab === currentPTab));
+
+  const items = Store.prospects(company.id, PROSPECT_GROUPS[currentPTab]);
+  prospectList.innerHTML = '';
+  if (!items.length) {
+    prospectList.innerHTML = `<p class="empty">${{
+      pending:   'No hay clientes pendientes. Pide al agente que busque en una zona.',
+      approved:  'Aprueba un email para tenerlo aquí, listo para enviar.',
+      sent:      'Cuando marques un email como enviado aparecerá aquí.',
+      discarded: 'No hay clientes descartados.',
+    }[currentPTab]}</p>`;
+    return;
+  }
+  items.forEach(p => prospectList.appendChild(prospectCard(p, company)));
+}
+
+function refreshProspectCard(prospect) {
+  const old = prospectList.querySelector(`[data-prospect="${prospect.id}"]`);
+  if (old && Store.active()?.id === prospect.companyId) old.replaceWith(prospectCard(prospect, Store.company(prospect.companyId)));
+}
+
+function prospectCard(p, company) {
+  const card = document.createElement('article');
+  card.className = 'piece prospect';
+  card.dataset.prospect = p.id;
+  const statusLabel = {
+    writing: 'Redactando…', draft: 'Pendiente', approved: 'Listo', sent: 'Enviado',
+    replied: 'Ha respondido', discarded: 'Descartado',
+  }[p.status];
+  const link = (url, text) => url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : '';
+
+  card.innerHTML = `
+<div class="piece-head">
+  <div class="piece-tags">
+    <span class="pill">${esc(p.tipo)}</span>
+    ${p.zona ? `<span class="pill">${esc(p.zona)}</span>` : ''}
+    <span class="pill status-${p.status === 'replied' ? 'approved' : p.status}">${statusLabel}</span>
+  </div>
+  <h3 class="piece-title">${esc(p.nombre)}</h3>
+  <p class="piece-goal">${esc(p.porQue)}</p>
+  <p class="prospect-meta">
+    ${p.email ? `✉ ${esc(p.email)}` : '<span class="muted">Sin email publicado</span>'}
+    ${p.telefono ? ` · ☎ ${esc(p.telefono)}` : ''}
+    ${p.web ? ` · ${link(p.web, shortUrl(p.web))}` : ''}
+    ${p.fuente && p.fuente !== p.web ? ` · ${link(p.fuente, 'fuente')}` : ''}
+  </p>
+</div>
+<div class="email">
+  ${p.status === 'writing' && !p.cuerpo ? '<p class="muted">Redactando el email…</p>' : `
+  <div class="email-subject"><span class="muted">Asunto:</span> ${esc(p.asunto)}</div>
+  <pre class="caption-box">${esc(p.cuerpo)}</pre>
+  ${p.contenidoReferido ? `<p class="hint">Menciona el contenido: «${esc(p.contenidoReferido)}»</p>` : ''}`}
+</div>
+<div class="piece-actions"></div>
+<div class="revise hidden">
+  <input type="text" placeholder="Qué cambiar: más corto, propón una cata, menciona el menú degustación…" />
+  <button class="btn-secondary btn-sm">Enviar al agente</button>
+</div>`;
+
+  const actions = card.querySelector('.piece-actions');
+  const add = (label, handler, cls = '') => {
+    const b = document.createElement('button');
+    b.className = `btn-secondary btn-sm ${cls}`;
+    b.textContent = label;
+    b.disabled = p.status === 'writing';
+    b.addEventListener('click', () => handler(b));
+    actions.appendChild(b);
+  };
+  const set = (status) => () => { Store.updateProspect(p.id, { status, [`${status}At`]: new Date().toISOString() }); renderProspects(); renderCompanyList(); };
+
+  if (p.status === 'draft' || p.status === 'writing') {
+    add('Aprobar', set('approved'), 'btn-highlight');
+    add('Pedir cambios', () => { card.querySelector('.revise').classList.toggle('hidden'); card.querySelector('.revise input').focus(); });
+    add('Descartar', set('discarded'));
+  } else if (p.status === 'approved') {
+    add('Abrir en mi correo', () => { window.location.href = mailtoLink(p); }, 'btn-highlight');
+    add('Copiar email', (b) => copyText(`Asunto: ${p.asunto}\n\n${p.cuerpo}`, b));
+    add('Marcar enviado', set('sent'));
+    add('Volver a pendientes', set('draft'));
+  } else if (p.status === 'sent') {
+    add('Ha respondido', set('replied'), 'btn-highlight');
+    add('Copiar email', (b) => copyText(`Asunto: ${p.asunto}\n\n${p.cuerpo}`, b));
+  } else if (p.status === 'replied') {
+    add('Copiar email', (b) => copyText(`Asunto: ${p.asunto}\n\n${p.cuerpo}`, b));
+  } else {
+    add('Recuperar', set('draft'));
+    add('Borrar', () => { Store.removeProspect(p.id); renderProspects(); });
+  }
+
+  const revise = card.querySelector('.revise');
+  const send = () => {
+    const text = revise.querySelector('input').value.trim();
+    if (text) reviseOutreach(p.id, text);
+  };
+  revise.querySelector('button').addEventListener('click', send);
+  revise.querySelector('input').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+  return card;
+}
+
+function mailtoLink(p) {
+  const to = p.email || '';   // validated in findProspects: no spaces or separators
+  return `mailto:${to}?subject=${encodeURIComponent(p.asunto)}&body=${encodeURIComponent(p.cuerpo)}`;
+}
+
+function approvedContent(companyId) {
+  return Store.pieces(companyId, ['approved', 'published']).slice(-8)
+    .map(c => ({ formato: FORMAT_LABEL[c.formato], red: NET_LABEL[c.red], tema: c.tema }));
+}
+
+function runProspects() {
+  const company = Store.active();
+  if (!company) return;
+  runTask(prosBtn, async () => {
+    const apiKey = getEngine();
+    agentSteps.innerHTML = '';
+    agentSection.classList.remove('hidden');
+    currentPTab = 'pending';
+
+    const zona = $('pros-zone').value.trim() || company.ficha.ubicacion || '';
+    const searching = logTo(agentSteps, `Buscando clientes para ${company.ficha.nombre}${zona ? ` en ${zona}` : ''}…`, 'active');
+    const found = await findProspects(company.ficha, {
+      zona,
+      tipo: $('pros-type').value,
+      cantidad: Number($('pros-count').value),
+      excluir: Store.prospects(company.id).map(p => p.nombre),
+    }, apiKey, {
+      onStep: (text) => { const li = logTo(agentSteps, text); searching.before(li); },
+    });
+    searching.textContent = found.length ? `${found.length} clientes encontrados` : 'No he encontrado clientes nuevos en esa zona';
+    searching.dataset.state = 'done';
+    if (!found.length) return;
+
+    const queued = found.map(f => Store.addProspect(company.id, { ...f, status: 'writing' }));
+    renderProspects();
+    renderCompanyList();
+
+    const content = approvedContent(company.id);
+    for (const [i, prospect] of queued.entries()) {
+      const step = logTo(agentSteps, `Redactando ${i + 1} de ${queued.length}: ${prospect.nombre}`, 'active');
+      try {
+        const email = await writeOutreach(company.ficha, prospect, content, apiKey);
+        Store.updateProspect(prospect.id, { ...email, status: 'draft' });
+        step.dataset.state = 'done';
+      } catch (err) {
+        Store.updateProspect(prospect.id, { status: 'draft' });
+        step.textContent += ` (${err.message})`;
+        step.dataset.state = 'error';
+      }
+      refreshProspectCard(Store.prospect(prospect.id));
+      renderCompanyList();
+    }
+    renderProspects();
+    logTo(agentSteps, 'Emails listos en Pendientes para que los revises');
   });
 }
 
-function downloadHTML() {
-  if (!lastGeneratedHTML) return;
-  const blob = new Blob([lastGeneratedHTML], { type: 'text/html' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'sales-carousel.html';
-  a.click();
-  URL.revokeObjectURL(a.href);
+function reviseOutreach(id, instrucciones) {
+  const p = Store.prospect(id);
+  const company = p && Store.company(p.companyId);
+  if (!p || !company) return;
+  if (!getApiKey()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
+  runTask(prosBtn, async () => {
+    agentSteps.innerHTML = '';
+    agentSection.classList.remove('hidden');
+    const step = logTo(agentSteps, `Reescribiendo el email a ${p.nombre}`, 'active');
+    const backup = { asunto: p.asunto, cuerpo: p.cuerpo, status: p.status };
+    Store.updateProspect(id, { status: 'writing' });
+    refreshProspectCard(Store.prospect(id));
+    try {
+      const email = await writeOutreach(company.ficha, p, approvedContent(company.id), getEngine(), {
+        revision: { instrucciones, anterior: `Asunto: ${backup.asunto}\n${backup.cuerpo}` },
+      });
+      Store.updateProspect(id, { ...email, status: 'draft' });
+      step.dataset.state = 'done';
+    } catch (err) {
+      Store.updateProspect(id, backup);
+      step.dataset.state = 'error';
+      throw err;
+    } finally {
+      renderProspects();
+    }
+  });
+}
+
+function exportProspectsCSV() {
+  const company = Store.active();
+  if (!company) return;
+  const rows = Store.prospects(company.id).filter(p => p.status !== 'discarded');
+  if (!rows.length) return showError('No hay clientes que exportar todavía.');
+  const cols = ['nombre', 'tipo', 'zona', 'email', 'telefono', 'web', 'status', 'asunto', 'cuerpo', 'porQue'];
+  const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csv = [cols.join(','), ...rows.map(r => cols.map(c => cell(r[c])).join(','))].join('\n');
+  saveBlob(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), `${slugify(company.ficha.nombre)}-clientes.csv`);
+}
+
+// ── Medir ──────────────────────────────────────────────────────────────────
+function renderMetrics() {
+  const company = Store.active();
+  if (!company) return;
+  const pieces = Store.pieces(company.id).filter(p => p.status !== 'discarded');
+  const pros   = Store.prospects(company.id).filter(p => p.status !== 'discarded');
+  const count  = (list, statuses) => list.filter(x => statuses.includes(x.status)).length;
+
+  const approvedPieces = count(pieces, ['approved', 'published']);
+  const published      = count(pieces, ['published']);
+  const sent           = count(pros, ['sent', 'replied']);
+  const replied        = count(pros, ['replied']);
+  const rate           = sent ? Math.round((replied / sent) * 100) : 0;
+
+  const today = isoDate(new Date());
+  const next = pieces
+    .filter(p => ['draft', 'approved'].includes(p.status) && p.fecha && p.fecha >= today)
+    .sort(bySchedule)[0];
+
+  const tally = (list, key, labels) => {
+    const t = {};
+    list.forEach(x => { t[x[key]] = (t[x[key]] || 0) + 1; });
+    return Object.entries(t).map(([k, n]) => `<li><span>${esc(labels[k] || k)}</span><b>${n}</b></li>`).join('') || '<li class="muted">—</li>';
+  };
+
+  const funnel = [
+    ['Clientes encontrados', pros.length],
+    ['Emails aprobados', count(pros, ['approved', 'sent', 'replied'])],
+    ['Enviados', sent],
+    ['Han respondido', replied],
+  ];
+  const max = Math.max(1, ...funnel.map(f => f[1]));
+
+  $('metrics').innerHTML = `
+<div class="kpis">
+  <div class="kpi"><b>${pieces.length}</b><span>piezas creadas</span></div>
+  <div class="kpi"><b>${approvedPieces}</b><span>aprobadas</span></div>
+  <div class="kpi"><b>${published}</b><span>publicadas</span></div>
+  <div class="kpi"><b>${sent}</b><span>emails enviados</span></div>
+  <div class="kpi"><b>${rate}%</b><span>tasa de respuesta</span></div>
+</div>
+
+<div class="metric-grid">
+  <section class="metric-box">
+    <h3>Embudo de contacto</h3>
+    ${funnel.map(([label, n]) => `
+    <div class="bar-row"><span>${label}</span><div class="bar"><i style="width:${(n / max) * 100}%"></i></div><b>${n}</b></div>`).join('')}
+  </section>
+  <section class="metric-box">
+    <h3>Contenido por formato</h3>
+    <ul class="tally">${tally(pieces, 'formato', FORMAT_LABEL)}</ul>
+    <h3>Por red</h3>
+    <ul class="tally">${tally(pieces, 'red', NET_LABEL)}</ul>
+  </section>
+  <section class="metric-box">
+    <h3>Próxima publicación</h3>
+    ${next ? `<p><b>${esc(formatDay(next.fecha, true))}</b> a las ${esc(next.hora)}</p>
+      <p>${FORMAT_LABEL[next.formato]} en ${NET_LABEL[next.red]}: ${esc(next.tema)}</p>
+      <p class="hint">${next.status === 'draft' ? 'Aún está pendiente de aprobar.' : 'Aprobada y lista.'}</p>`
+      : '<p class="muted">Nada programado. Pide un calendario en Atraer.</p>'}
+  </section>
+</div>
+<p class="hint">Las cifras salen de lo que marcas en el Studio (aprobado, publicado, enviado, respondido). La prospección semanal automática tiene su propio <a href="dashboard/" target="_blank" rel="noopener">dashboard público</a>.</p>`;
+}
+
+// ── Downloads and clipboard ────────────────────────────────────────────────
+async function withBusyButton(btn, label, task) {
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try { await task(); }
+  catch (err) { console.error(err); showError('No se pudo exportar: ' + err.message); }
+  finally { btn.disabled = false; btn.textContent = original; }
+}
+
+function fileBase(piece, company) {
+  return `${slugify(company.ficha.nombre)}-${piece.formato}-${slugify(piece.tema)}`;
+}
+
+function downloadImages(piece, company, btn) {
+  withBusyButton(btn, 'Creando…', async () => {
+    const { blob, ext } = await exportPieceImages(piece, company.ficha.nombre);
+    saveBlob(blob, `${fileBase(piece, company)}.${ext}`);
+  });
+}
+
+function downloadPDF(piece, company, btn) {
+  withBusyButton(btn, 'Creando…', async () => {
+    saveBlob(await exportPiecePDF(piece, company.ficha.nombre), `${fileBase(piece, company)}.pdf`);
+  });
+}
+
+function fullCaption(piece) {
+  return [piece.caption, (piece.hashtags || []).join(' ')].filter(Boolean).join('\n\n');
+}
+
+function downloadScript(piece, company) {
+  const lines = [
+    `${company.ficha.nombre} · Reel para ${NET_LABEL[piece.red]}`,
+    `${piece.tema}`,
+    piece.fecha ? `Publicar: ${formatDay(piece.fecha, true)} a las ${piece.hora}` : '',
+    '',
+    ...piece.slides.map((s, i) => [
+      `ESCENA ${i + 1}${s.tag ? ` (${stripTags(s.tag)})` : ''}`,
+      `Texto en pantalla: ${stripTags(s.headline)}`,
+      s.body ? `Voz / acción: ${stripTags(s.body)}` : '',
+      s.visual ? `Plano: ${s.visual}` : '',
+      s.cta ? `Llamada a la acción: ${stripTags(s.cta)}` : '',
+      '',
+    ].filter(Boolean).join('\n') + '\n'),
+    'CAPTION',
+    fullCaption(piece),
+  ];
+  saveBlob(new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' }), `${fileBase(piece, company)}.txt`);
+}
+
+function copyText(text, btn) {
+  navigator.clipboard.writeText(text || '').then(() => {
+    const original = btn.textContent;
+    btn.textContent = 'Copiado ✓';
+    setTimeout(() => { btn.textContent = original; }, 1800);
+  });
+}
+
+// ── Demo company (no API key needed) ───────────────────────────────────────
+function seedDemoCompany() {
+  const company = Store.addCompany({
+    demo: true,
+    fuente: EXAMPLE_FUENTE,
+    ficha: {
+      nombre: 'Bodega Ejemplo',
+      sector: 'bodega',
+      ubicacion: 'DO Ribera del Duero (ficticia)',
+      resumen: 'Bodega familiar de ejemplo con tintos de crianza y reserva de viñedos viejos. Vende a restaurantes de Madrid y Valladolid y abre a visitas los fines de semana.',
+      tono: 'Cercano, de campo y con orgullo de oficio, sin pedantería',
+      publicos: ['restaurantes', 'hoteles', 'enoturistas'],
+      productos: ['Tinto crianza', 'Tinto reserva de viñas viejas', 'Visita con cata los sábados'],
+      datos: ['Empresa ficticia creada para la demo'],
+      temas: ['Vendimia', 'Viñas viejas', 'Maridajes para la carta', 'Visitas a la bodega'],
+      fuentes: [],
+    },
+  });
+
+  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return isoDate(d); };
+  const campana = 'Que los restaurantes pongan nuestro reserva en la carta de Navidad';
+  const s = (theme, tag, headline, body, extra = {}) => ({ theme, tag, headline, body, bullets: null, cta: null, sticker: null, visual: '', ...extra });
+
+  Store.addPiece(company.id, {
+    formato: 'carousel', red: 'linkedin', status: 'approved', campana,
+    fecha: day(1), hora: '09:30', motivoHora: 'Dueños de restaurante revisan LinkedIn antes del servicio',
+    tema: 'Por qué tu carta necesita un tinto con historia',
+    objetivo: 'Conseguir que restaurantes pidan muestras',
+    angulo: 'Las viñas viejas como argumento de venta en sala',
+    estructura: ['gancho', 'problema', 'bodega', 'beneficio', 'cta'],
+    slides: [
+      s('hook', 'Para hostelería', 'Tu cliente no pide «un crianza». Pide <em>una historia</em> que contar en la mesa.', 'Y el camarero necesita tenerla a mano.', { visual: 'Mesa de restaurante con una copa de tinto a contraluz.' }),
+      s('problem', 'El problema', 'Cartas largas, vinos que no rotan', null, { bullets: ['Treinta tintos que nadie sabe recomendar', 'El cliente acaba pidiendo lo de siempre', 'Las botellas buenas se quedan en el almacén'], visual: 'Carta de vinos larga, con muchas referencias tachadas.' }),
+      s('solution', 'La bodega', 'Presentamos <em>Bodega Ejemplo</em>', 'Tintos de viñas viejas de Ribera, con una historia que tu sala puede contar en veinte segundos.', { visual: 'Viñedo viejo al atardecer.' }),
+      s('feature', 'En sala', 'Un vino fácil de recomendar se vende solo', 'Te damos una ficha de una línea para el equipo de sala y formamos a tus camareros con una cata.', { visual: 'Camarero sirviendo en la mesa.' }),
+      s('cta', 'Siguiente paso', '¿Lo probamos en tu carta este mes?', 'Te enviamos dos botellas de muestra sin compromiso.', { cta: 'Pedir muestras', visual: 'Dos botellas sobre una barra de madera.' }),
+    ],
+    caption: 'Tu cliente no pide «un crianza». Pide una historia.\n\nEn sala, el vino que se recomienda es el que se vende. Por eso cada botella nuestra llega con una frase que tu equipo puede contar en veinte segundos.\n\n¿Cuántos vinos de tu carta sabría recomendar tu camarero ahora mismo?',
+    hashtags: ['#vino', '#hostelería', '#RiberaDelDuero', '#restaurantes', '#cartaDeVinos'],
+  });
+
+  Store.addPiece(company.id, {
+    formato: 'post', red: 'instagram', status: 'published',
+    fecha: day(-2), hora: '20:30', motivoHora: 'Momento de más uso de Instagram entre semana',
+    tema: 'Vendimia de viñas viejas',
+    objetivo: 'Conectar con enoturistas',
+    angulo: 'El trabajo a mano detrás de cada botella',
+    estructura: ['mensaje principal'],
+    slides: [s('hook', 'Vendimia', 'Cepas de <em>80 años</em>. Se vendimian a mano, una a una.', null, { visual: 'Manos cortando un racimo de tempranillo.' })],
+    caption: 'Hay viñas que no admiten prisas 🍇 Así empieza cada botella de nuestro reserva.\n\n¿Te vienes a verlo un sábado?',
+    hashtags: ['#vendimia', '#vino', '#enoturismo', '#RiberaDelDuero', '#viñasviejas', '#bodega'],
+  });
+
+  Store.addPiece(company.id, {
+    formato: 'story', red: 'instagram', status: 'draft',
+    fecha: day(4), hora: '12:00', motivoHora: 'Antes de comer, cuando se decide el plan del finde',
+    tema: 'Encuesta de maridaje para el fin de semana',
+    objetivo: 'Generar interacción y visitas',
+    angulo: 'Pregunta sencilla y planazo de sábado',
+    estructura: ['pregunta', 'respuesta', 'invitación'],
+    slides: [
+      s('hook', 'Pregunta', 'Cordero asado este domingo. ¿Qué abres?', null, { sticker: 'Encuesta: Crianza · Reserva', visual: 'Bandeja de cordero recién salida del horno.' }),
+      s('proof', 'Nuestra apuesta', 'Reserva de viñas viejas', 'Aguanta la grasa y el romero sin despeinarse.', { visual: 'Botella de reserva junto al cordero.' }),
+      s('cta', 'Sábado', 'Pruébalo aquí, con nosotros', 'Visita y cata cada sábado a las 12:00.', { cta: 'Reserva por DM', visual: 'Sala de barricas con luz cálida.' }),
+    ],
+    caption: 'Añadir sticker de encuesta en la primera pantalla y enlace a reservas en la última. Música acústica suave.',
+  });
+
+  Store.addPiece(company.id, {
+    formato: 'reel', red: 'tiktok', status: 'draft', campana,
+    fecha: day(5), hora: '19:00', motivoHora: 'Pico de TikTok al salir del trabajo',
+    tema: 'Lo que pasa en la bodega antes de tu cena de Navidad',
+    objetivo: 'Dar visibilidad al reserva antes de las fiestas',
+    angulo: 'Detrás de las cámaras, del viñedo a la mesa en 20 segundos',
+    estructura: ['gancho', 'barrica', 'mesa', 'llamada a la acción'],
+    slides: [
+      s('hook', '0–3 s', 'Esta botella tiene 80 años', 'Voz: «Bueno, la botella no. Las cepas sí.»', { visual: 'Primer plano de una botella; corte rápido a una cepa retorcida.' }),
+      s('feature', '3–8 s', '18 meses en barrica', 'Voz: «Luego se queda año y medio aquí, a oscuras, sin prisa.»', { visual: 'Travelling lento por la sala de barricas.' }),
+      s('proof', '8–14 s', 'Y termina aquí', 'Se sirve una copa en una mesa navideña con cordero asado.', { visual: 'Mesa de Navidad, copa llenándose a cámara lenta.' }),
+      s('cta', '14–18 s', 'Búscalo en tu restaurante', 'Voz: «Si no lo tienen, diles que nos llamen.»', { cta: 'Síguenos', visual: 'Logo de la bodega sobre la botella.' }),
+    ],
+    caption: 'De la cepa a tu mesa de Navidad 🎄🍷 ¿Ya sabes qué vas a abrir?',
+    hashtags: ['#vino', '#navidad', '#bodega', '#winetok'],
+  });
+
+  Store.addProspect(company.id, {
+    nombre: 'Restaurante La Encina (ficticio)', tipo: 'restaurante', zona: 'Madrid, Chamberí',
+    web: null, email: null, telefono: null, fuente: null, status: 'draft',
+    porQue: 'Cocina castellana de producto con carta de vinos corta centrada en Ribera.',
+    gancho: 'Su cordero asado al horno de leña es el plato más pedido.',
+    asunto: 'Un reserva para vuestro cordero de leña',
+    cuerpo: 'Hola,\n\nVuestro cordero de leña pide un tinto que aguante la grasa y el romero. Somos Bodega Ejemplo, en Ribera del Duero, y hacemos un reserva de viñas viejas que va justo por ahí.\n\nOs propongo pasar 15 minutos un martes por la mañana con dos botellas para que lo prueben tú y tu jefe de sala. Si queréis ver antes cómo trabajamos, te dejo el carrusel donde lo contamos.\n\n¿Te va bien la semana que viene?\n\n[Tu nombre]\nBodega Ejemplo',
+    contenidoReferido: 'Por qué tu carta necesita un tinto con historia',
+  });
+  Store.addProspect(company.id, {
+    nombre: 'Hotel Ribera Plaza (ficticio)', tipo: 'hotel', zona: 'Valladolid',
+    web: null, email: null, telefono: null, fuente: null, status: 'approved',
+    porQue: 'Hotel boutique con restaurante propio y paquetes de enoturismo.',
+    gancho: 'Ofrece escapadas de fin de semana con visita a bodegas.',
+    asunto: 'Una visita más para vuestras escapadas',
+    cuerpo: 'Hola,\n\nHe visto que vuestras escapadas incluyen visita a bodegas. Nosotros abrimos los sábados con una cata entre barricas, a 20 minutos del hotel.\n\nPodemos ofrecer a vuestros huéspedes la visita y tener nuestro crianza en vuestra carta. ¿Te mando la tarifa para hostelería?\n\n[Tu nombre]\nBodega Ejemplo',
+  });
+
+  Store.setActive(company.id);
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────

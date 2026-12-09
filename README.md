@@ -1,33 +1,27 @@
-# Sales Carousel Generator
+# VineReach Studio
 
-Genera carruseles de ventas para LinkedIn con inteligencia artificial en segundos.
+Un agente de ventas y contenido con IA para bodegas, y también restaurantes y tiendas. Llevas varias marcas a la vez y nada se mezcla. Cada una tiene tres fases: **Atraer**, **Contactar** y **Medir**.
+
+1. **Añades una empresa** con su web o una frase. El agente la investiga una vez (lee la web y busca lo que falta) y guarda su ficha: tono, públicos, productos y datos reales.
+2. **Le pides un calendario** de una o dos semanas, con un objetivo si quieres (por ejemplo, «vender más en Navidad»), o una pieza suelta. El agente decide qué publicar, cuándo y a qué hora: carruseles, publicaciones, stories o reels, para Instagram, TikTok o LinkedIn.
+3. **Escribe cada pieza en directo** y la deja en *Pendientes*.
+4. **Tú apruebas**, pides un cambio en una frase o descartas. Lo aprobado se descarga listo para publicar: imágenes 1080×1350 o 1080×1920 para stories, PDF para carruseles de LinkedIn, guion por escenas para reels, y el caption con sus hashtags.
+
+5. **Contactar.** El agente busca restaurantes, hoteles, vinotecas o distribuidores de la zona que encajen con la ficha y redacta el primer email a cada uno, citando el contenido que ya has aprobado. Lo apruebas, lo abres en tu correo o lo exportas en CSV.
+6. **Medir.** Por empresa: contenido creado, aprobado y publicado, embudo de contacto, tasa de respuesta y próxima publicación.
 
 ---
 
 ## Cómo usarlo
 
-### Forma más fácil (sin descargar nada)
+Abre **https://pablorii.github.io/sales-carousel-generator/** en tu navegador. No hace falta instalar nada.
 
-Abre este link en tu navegador:
+**Es gratis.** El agente funciona con el plan gratuito de Gemini: crea una API key en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (sin tarjeta) y pégala en la app. El plan gratuito tiene límites diarios, que sobran para el uso normal, y Google puede usar lo que se envía para mejorar sus productos.
 
-**👉 https://pablorii.github.io/sales-carousel-generator/**
+Si prefieres Claude, puedes cambiar de motor y usar una API key de Anthropic, que se paga por uso.
 
-Eso es todo. No necesitas instalar nada.
+Sin clave puedes explorar una empresa de ejemplo. Las claves y los datos se guardan solo en tu navegador, y puedes exportar una copia en JSON.
 
----
+### En local
 
-### Forma local (si quieres modificar el código)
-
-1. Descarga el repositorio (botón verde "Code" → "Download ZIP")
-2. Descomprime la carpeta
-3. Haz doble click en el archivo **`index.html`**
-
-Se abrirá directamente en tu navegador.
-
----
-
-## Requisitos
-
-En cualquiera de las dos formas necesitas una **API Key de Anthropic** (Claude).  
-Puedes obtenerla en [console.anthropic.com](https://console.anthropic.com).  
-La app te la pedirá la primera vez que la abras y la guardará para las próximas sesiones.
+Descarga el repositorio y abre `index.html`. No tiene dependencias ni paso de compilación.

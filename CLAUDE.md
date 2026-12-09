@@ -12,36 +12,46 @@ npx serve .
 python -m http.server 8080
 ```
 
-The app calls the Anthropic API directly from the browser using `anthropic-dangerous-allow-browser: true`. Users must provide their own API key (stored in `localStorage` under the key `scg_api_key`).
+The agent runs on one of two engines, chosen in the sidebar and called directly from the browser with the user's own key:
+
+- **Gemini (default, free tier of Google AI Studio)** — `gemini-3.8-flash` writes; `gemini-2.5-flash-lite` with `google_search` + `url_context` does the web steps (its free tier includes 500 grounded requests/day). Key in `localStorage` `scg_gemini_key`. If the model rejects `url_context`, the call is retried with search only.
+- **Claude (paid)** — `claude-opus-5-5` with server-side `web_fetch` / `web_search`. Needs the header `anthropic-dangerous-direct-browser-access: true`. Key in `scg_api_key`.
+
+Without a key the agent buttons are disabled and a demo company with sample pieces is shown.
+
+## What it is
+
+VineReach Studio: a content agent for several brands at once (wineries first, also restaurants and shops). Each company is researched once and keeps a profile ("ficha"). The agent plans a 1–2 week calendar (optionally around a campaign goal) with a suggested date and time per piece, and writes carousels, single posts, stories and reels for Instagram, TikTok or LinkedIn; the user approves, asks for changes in one sentence, or discards. Each company has three phases: **Atraer** (content), **Contactar** (the agent finds B2B prospects with web search and drafts first emails that can reference approved content; approve, revise, open in mail client, export CSV, mark sent/replied) and **Medir** (per-company KPIs, contact funnel, next scheduled post, link to the public `dashboard/`).
 
 ## Architecture
 
-Three files, no framework, no dependencies:
+No framework, no dependencies, no build. Scripts load in this order:
 
-- **`index.html`** — layout: left panel (form inputs), right panel (carousel preview + export actions).
-- **`style.css`** — all styles. Uses CSS custom properties (`:root` vars) for the dark theme. Carousel slide themes are data-attribute-driven (`data-theme="hook|problem|solution|feature|proof|cta|default"`), each with its own gradient.
-- **`script.js`** — all logic. Key sections:
-  - `generate()` — reads form, calls Claude API (`claude-sonnet-4-6`), parses JSON response.
-  - `buildPrompt()` — constructs the prompt; Claude must return a bare JSON array of slide objects (no markdown fences).
-  - `parseSlides()` — tolerant JSON parser that strips code fences and falls back to regex extraction.
-  - `renderCarousel()` — builds the interactive preview in-page.
-  - `buildExportHTML()` — produces a fully self-contained single-file HTML export (all CSS + JS inlined).
+- **`store.js`** — `Store`: companies, pieces and prospects in `localStorage` (`vr_studio_v1`). Every piece and prospect has a `companyId` and every query filters by it, so companies never mix. JSON export/import.
+- **`ai.js`** — the agent. `streamText()` and `runWebAgent()` dispatch to the Gemini or Claude implementation; everything above them is provider-agnostic:
+  - `researchCompany()` — server-side `web_fetch` / `web_search`, resumes `pause_turn` (sending the container id back), returns the ficha.
+  - `planContent()` — decides pieces (format, network, date, time, topic, goal, angle, structure) for the period and campaign. `FORMATS` sets slide counts and allowed networks: carousel 4–10 and post 1 (Instagram/LinkedIn), story 1–5 (Instagram), reel 3–6 scenes (Instagram/TikTok).
+  - `runWebAgent()` — shared loop for the web-tool calls (research and prospecting).
+  - `findProspects()` / `writeOutreach()` — B2B prospects (only published contact data, deduped against the company's list) and the first email to each.
+  - `writePiece()` — writes a piece as JSON Lines so slides render while streaming, then `{caption, hashtags}`; also used for revisions (`revision: { instrucciones, anterior }`). Output is sanitized in `sanitizeSlide`: only `<em>` survives. For reels each slide is a scene (tag = timing, headline = on-screen text, body = voice/action).
+- **`export.js`** — draws slides on canvas (1080×1350, or 1080×1920 for stories) and writes PDF or ZIP files by hand.
+- **`script.js`** — UI: sidebar of companies, workspace with ficha, calendar/single-piece orders, tabs (calendar, pending, approved, discarded), piece cards with their own carousel, reel script download, demo company seed.
+- **`dashboard/`** — separate public page with the weekly prospecting metrics read from a published Google Sheet CSV.
+- **`style.css`** — all styles. Slide themes are data-attribute-driven (`data-theme="hook|problem|solution|feature|proof|cta|default"`).
 
-## Slide data model
-
-Each slide object returned by Claude:
+## Data model
 
 ```js
-{
-  theme: "hook" | "problem" | "solution" | "feature" | "proof" | "cta" | "default",
-  tag: string,          // short label shown above headline
-  headline: string,     // may contain <em> for accent colour
-  body: string | null,  // paragraph copy (mutually exclusive with bullets)
-  bullets: string[] | null,
-  cta: string | null    // button label, only on last slide
-}
+company = { id, demo?, fuente, redes: ["instagram","tiktok","linkedin"], ficha: { nombre, sector, ubicacion, resumen, tono, publicos[], productos[], datos[], temas[], fuentes[] } }
+piece   = { id, companyId, formato: "carousel"|"post"|"story"|"reel", red: "instagram"|"tiktok"|"linkedin", fecha, hora, motivoHora, campana,
+            status: "writing"|"draft"|"approved"|"published"|"discarded",
+            tema, objetivo, angulo, estructura[], slides[], caption, hashtags[], history[] }
+prospect = { id, companyId, nombre, tipo, zona, web, email, telefono, porQue, gancho, fuente,
+            status: "writing"|"draft"|"approved"|"sent"|"replied"|"discarded", asunto, cuerpo, contenidoReferido }
+slide   = { theme, tag, headline /* may contain <em> */, body|null, bullets[]|null, cta|null, sticker|null, visual }
 ```
 
-## Key constraint
+## Key constraints
 
-The Claude API call includes the non-standard header `anthropic-dangerous-allow-browser: true`, which is required for direct browser-to-API calls. Without it Anthropic's API rejects the request. Keep this header whenever the fetch call is made from a browser context.
+- Keep `anthropic-dangerous-direct-browser-access: true` on every browser fetch to the Anthropic API; without it the API rejects cross-origin requests.
+- The default must stay free: Gemini free tier, no backend, no paid services.

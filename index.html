@@ -3,91 +3,191 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Sales Carousel Generator</title>
+  <title>VineReach Studio</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
   <div class="app">
     <header>
-      <h1>Sales Carousel Generator</h1>
+      <h1>VineReach Studio</h1>
       <p class="subtitle-demo">Demo interactiva - Fase 1 de VineReach: Sistema de ventas AI para bodegas</p>
-      <p>Completa los datos de tu producto — genera 8 slides listos para LinkedIn.</p>
+      <p>Un agente para cada marca: atrae con contenido en redes, contacta con clientes B2B y mide el resultado. Tú apruebas.</p>
     </header>
 
-    <main>
-      <!-- Input Panel -->
-      <section class="panel" id="input-panel">
+    <main class="studio">
+      <!-- Sidebar: companies + settings -->
+      <aside class="panel sidebar">
+        <div class="side-title">Empresas</div>
+        <ul id="company-list" class="company-list"></ul>
+        <button id="new-company-btn" class="btn-secondary full">+ Nueva empresa</button>
 
-        <div class="field">
-          <label for="tema">Tema del carrusel</label>
-          <input type="text" id="tema" placeholder="Ej: Cómo cerrar deals en 50% menos tiempo" />
+        <div class="field key-field">
+          <div class="key-header">
+            <span class="label">Motor de IA</span>
+            <span id="mode-badge" class="mode-badge" data-mode="demo">Modo demo</span>
+          </div>
+          <div class="segmented small" role="radiogroup" aria-label="Motor de IA">
+            <label><input type="radio" name="engine" value="gemini" checked /><span>Gemini · gratis</span></label>
+            <label><input type="radio" name="engine" value="claude" /><span>Claude · de pago</span></label>
+          </div>
+          <input type="password" id="api-key" class="mt-s" autocomplete="off" spellcheck="false" aria-label="API key" />
+          <p id="mode-note" class="hint"></p>
+          <button type="button" id="forget-key-btn" class="link-btn hidden">Olvidar clave</button>
         </div>
 
-        <div class="field">
-          <label for="perfil">Perfil del vendedor</label>
-          <select id="perfil">
-            <option value="SDR">SDR</option>
-            <option value="AE">AE (Account Executive)</option>
-            <option value="VP Sales">VP Sales</option>
-          </select>
+        <div class="side-footer">
+          <button type="button" id="export-data-btn" class="link-btn">Exportar copia</button>
+          <label class="link-btn file-link">Importar copia<input type="file" id="import-data" accept="application/json" hidden /></label>
         </div>
+        <p class="hint">Los datos se guardan solo en este navegador.</p>
+      </aside>
 
-        <div class="field">
-          <label for="producto">Nombre del producto</label>
-          <input type="text" id="producto" placeholder="Ej: VineReach" />
-        </div>
-
-        <div class="field">
-          <label for="publico">Público objetivo</label>
-          <input type="text" id="publico" placeholder="Ej: Equipos de ventas B2B" />
-        </div>
-
-        <div class="field">
-          <label>3 Beneficios Clave</label>
-          <input type="text" id="b1" placeholder="Beneficio 1 — Ej: Cierra deals 50% más rápido" />
-          <input type="text" id="b2" placeholder="Beneficio 2 — Ej: Pipeline visible en tiempo real" class="mt-s" />
-          <input type="text" id="b3" placeholder="Beneficio 3 — Ej: Integra con tu CRM actual" class="mt-s" />
-        </div>
-
-        <button id="generate-btn" class="btn-primary" disabled>Generar Carrusel</button>
+      <!-- Main area -->
+      <section class="panel workspace">
         <p id="error-msg" class="error hidden"></p>
-      </section>
 
-      <!-- Preview Panel -->
-      <section class="panel" id="preview-panel">
-        <div class="preview-header">
-          <h2>Preview</h2>
-          <div class="preview-actions hidden" id="preview-actions">
-            <button id="copy-text-btn" class="btn-secondary">Copiar todo</button>
-            <button id="download-btn" class="btn-secondary">Descargar HTML</button>
+        <!-- New company -->
+        <div id="view-new" class="hidden">
+          <h2 class="view-title">Nueva empresa</h2>
+          <p class="hint">El agente la investiga una vez y guarda su ficha. A partir de ahí crea su contenido sin volver a preguntarte.</p>
+          <div class="field">
+            <label for="fuente">Web o descripción</label>
+            <textarea id="fuente" rows="3" placeholder="Pega la web (https://…) o descríbela: «Bodega familiar en Ribera del Duero, tintos de crianza, vende a restaurantes de Madrid». También vale un restaurante o una tienda."></textarea>
+            <button type="button" id="load-example-btn" class="link-btn">Usar un ejemplo</button>
+          </div>
+          <button id="research-btn" class="btn-primary narrow" disabled>Investigar y crear ficha</button>
+        </div>
+
+        <!-- Company workspace -->
+        <div id="view-company" class="hidden">
+          <div class="company-head">
+            <div>
+              <h2 id="company-name" class="view-title"></h2>
+              <p id="company-summary" class="company-summary"></p>
+            </div>
+            <div class="company-actions">
+              <button id="toggle-ficha-btn" class="btn-secondary btn-sm">Ver ficha</button>
+              <button id="delete-company-btn" class="btn-secondary btn-sm danger">Eliminar</button>
+            </div>
+          </div>
+          <div id="ficha-card" class="brief-card hidden"></div>
+
+          <nav class="modules" role="tablist" aria-label="Fases">
+            <button class="module active" data-module="atraer" role="tab"><b>Atraer</b><span>Contenido en redes</span></button>
+            <button class="module" data-module="contactar" role="tab"><b>Contactar</b><span>Clientes B2B y emails</span></button>
+            <button class="module" data-module="medir" role="tab"><b>Medir</b><span>Qué está pasando</span></button>
+          </nav>
+
+          <div id="agent-section" class="agent-section hidden">
+            <ol id="agent-steps" class="agent-steps"></ol>
+          </div>
+
+          <div id="mod-atraer">
+          <div class="orders">
+            <div class="order">
+              <div class="order-title">Calendario de contenido</div>
+              <p class="hint">El agente decide qué publicar, cuándo y a qué hora, y lo deja redactado en Pendientes.</p>
+              <input type="text" id="plan-goal" placeholder="Objetivo (opcional): vender más en Navidad, llenar las catas de enero…" />
+              <div class="order-row">
+                <select id="plan-days" aria-label="Periodo">
+                  <option value="7">1 semana</option>
+                  <option value="14">2 semanas</option>
+                </select>
+                <select id="plan-count" aria-label="Número de piezas">
+                  <option value="3">3 piezas</option>
+                  <option value="5" selected>5 piezas</option>
+                  <option value="7">7 piezas</option>
+                  <option value="10">10 piezas</option>
+                  <option value="14">14 piezas</option>
+                </select>
+              </div>
+              <div class="order-row">
+                <label class="check"><input type="checkbox" id="net-instagram" checked /> Instagram</label>
+                <label class="check"><input type="checkbox" id="net-tiktok" /> TikTok</label>
+                <label class="check"><input type="checkbox" id="net-linkedin" checked /> LinkedIn</label>
+              </div>
+              <button id="plan-btn" class="btn-primary">Preparar calendario</button>
+            </div>
+
+            <div class="order">
+              <div class="order-title">Pieza suelta</div>
+              <div class="order-row">
+                <select id="one-format" aria-label="Formato">
+                  <option value="carousel">Carrusel</option>
+                  <option value="post">Publicación</option>
+                  <option value="story">Story</option>
+                  <option value="reel">Reel</option>
+                </select>
+                <select id="one-network" aria-label="Red">
+                  <option value="instagram">Instagram</option>
+                  <option value="tiktok">TikTok</option>
+                  <option value="linkedin">LinkedIn</option>
+                </select>
+              </div>
+              <input type="text" id="one-idea" placeholder="Idea (opcional): vendimia 2026, nueva añada…" />
+              <button id="one-btn" class="btn-primary">Crear</button>
+            </div>
+          </div>
+
+          <nav class="tabs" role="tablist">
+            <button class="tab" data-tab="calendar" role="tab">Calendario <span id="count-calendar" class="count">0</span></button>
+            <button class="tab active" data-tab="pending" role="tab">Pendientes <span id="count-pending" class="count">0</span></button>
+            <button class="tab" data-tab="approved" role="tab">Aprobadas <span id="count-approved" class="count">0</span></button>
+            <button class="tab" data-tab="discarded" role="tab">Descartadas <span id="count-discarded" class="count">0</span></button>
+          </nav>
+          <div id="piece-list" class="piece-list"></div>
+          </div>
+
+          <div id="mod-contactar" class="hidden">
+            <div class="orders single">
+              <div class="order">
+                <div class="order-title">Buscar clientes</div>
+                <p class="hint">El agente busca negocios reales que encajen con la ficha y redacta el primer email a cada uno, apoyándose en el contenido que hayas aprobado.</p>
+                <div class="order-row">
+                  <input type="text" id="pros-zone" placeholder="Zona: Madrid centro, Valladolid…" />
+                  <select id="pros-type" aria-label="Tipo de cliente">
+                    <option value="">Lo que mejor encaje</option>
+                    <option value="restaurantes">Restaurantes</option>
+                    <option value="hoteles">Hoteles</option>
+                    <option value="vinotecas y tiendas gourmet">Vinotecas y tiendas</option>
+                    <option value="distribuidores">Distribuidores</option>
+                  </select>
+                  <select id="pros-count" aria-label="Cuántos">
+                    <option value="3">3</option>
+                    <option value="5" selected>5</option>
+                    <option value="8">8</option>
+                  </select>
+                </div>
+                <button id="pros-btn" class="btn-primary">Buscar y redactar</button>
+              </div>
+            </div>
+
+            <nav class="tabs" role="tablist">
+              <button class="ptab active" data-ptab="pending" role="tab">Pendientes <span id="pcount-pending" class="count">0</span></button>
+              <button class="ptab" data-ptab="approved" role="tab">Listos para enviar <span id="pcount-approved" class="count">0</span></button>
+              <button class="ptab" data-ptab="sent" role="tab">Enviados <span id="pcount-sent" class="count">0</span></button>
+              <button class="ptab" data-ptab="discarded" role="tab">Descartados <span id="pcount-discarded" class="count">0</span></button>
+              <button id="export-csv-btn" class="btn-secondary btn-sm tab-action">Exportar CSV</button>
+            </nav>
+            <div id="prospect-list" class="piece-list"></div>
+          </div>
+
+          <div id="mod-medir" class="hidden">
+            <div id="metrics"></div>
           </div>
         </div>
 
-        <div id="carousel-wrapper">
-          <div class="placeholder">
-            <div class="placeholder-icon">⟳</div>
-            <p>Completa el formulario y haz click en <strong>Generar Carrusel</strong></p>
-          </div>
-        </div>
-
-        <div id="visual-desc-section" class="info-section hidden">
-          <div class="info-section-header">
-            <span class="section-label">Descripción visual del slide</span>
-          </div>
-          <p id="visual-desc-text" class="info-text"></p>
-        </div>
-
-        <div id="caption-section" class="info-section hidden">
-          <div class="info-section-header">
-            <span class="section-label">Caption para LinkedIn</span>
-            <button id="copy-caption-btn" class="btn-secondary btn-sm">Copiar</button>
-          </div>
-          <pre id="caption-text" class="caption-box"></pre>
+        <!-- New-company research log -->
+        <div id="research-log" class="agent-section hidden">
+          <ol id="research-steps" class="agent-steps"></ol>
         </div>
       </section>
     </main>
   </div>
 
+  <script src="store.js"></script>
+  <script src="ai.js"></script>
+  <script src="export.js"></script>
   <script src="script.js"></script>
 </body>
 </html>
