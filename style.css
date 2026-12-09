@@ -686,3 +686,5 @@ main.studio { grid-template-columns: 280px 1fr; align-items: start; }
 .ptab.active { color: var(--text); border-bottom-color: var(--accent); }
 .ptab .count { background: var(--surface2); color: var(--muted); }
 .ptab.active .count { background: var(--accent); color: #fff; }
+.segmented.small span { font-size: 0.8rem; padding: 0.35rem; }
+.hint a { word-break: break-all; }

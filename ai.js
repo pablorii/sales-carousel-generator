@@ -1,18 +1,18 @@
 // ── VineReach content agent ────────────────────────────────────────────────
 //
-// Content in three steps on the Anthropic Messages API, called straight from the browser
-// with the user's own key:
+// Runs on one of two engines, called straight from the browser with the
+// user's own key (engine = { provider: 'gemini' | 'claude', key }):
+//   - Gemini, free tier of Google AI Studio (default, 0 €).
+//   - Claude, the Anthropic API (paid per use).
 //
-//   1. researchCompany()  Reads the company's website and searches the web
-//                         (server-side web_fetch / web_search) once, and keeps
-//                         a profile ("ficha") so later content needs no input.
-//   2. planContent()      Decides which pieces to make: carousel, single post
-//                         or story, for Instagram or LinkedIn, and their plan.
-//   3. writePiece()       Writes a piece from its plan. It answers in JSON
-//                         Lines, so each slide shows up as soon as it is ready.
-//
-// And for outreach: findProspects() searches the web for B2B clients that fit
-// the profile, and writeOutreach() drafts the first email to each one.
+// Content in three steps:
+//   1. researchCompany()  Reads the company's website and searches the web once,
+//                         and keeps a profile ("ficha") so later work needs no input.
+//   2. planContent()      Decides which pieces to make (format, network, date, time).
+//   3. writePiece()       Writes a piece from its plan. It answers in JSON Lines,
+//                         so each slide shows up as soon as it is ready.
+// Outreach: findProspects() searches the web for B2B clients that fit the
+// profile, and writeOutreach() drafts the first email to each one.
 
 const CLAUDE_MODEL   = 'claude-opus-5-5';
 const CLAUDE_API_URL = 'https://api.anthropic.com/v1/messages';
@@ -62,7 +62,7 @@ async function readSSE(response, onEvent) {
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    buffer += decoder.decode(value, { stream: true }).replace(/\r/g, '');
 
     let sep;
     while ((sep = buffer.indexOf('\n\n')) !== -1) {
@@ -133,6 +133,102 @@ async function streamMessage(body, apiKey, onBlockDone) {
   return message;
 }
 
+
+// ── Gemini (Google AI Studio free tier) ────────────────────────────────────
+// Writing uses Gemini Flash. Steps that need the web use Gemini 2.5 Flash-Lite,
+// whose free tier includes Grounding with Google Search (500 requests a day).
+const GEMINI_API       = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GEMINI_WRITER    = 'gemini-3.8-flash';
+const GEMINI_SEARCHER  = 'gemini-2.5-flash-lite';
+
+async function callGemini(model, body, apiKey) {
+  let response;
+  try {
+    response = await fetch(`${GEMINI_API}/${model}:streamGenerateContent?alt=sse`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    throw new Error('No se pudo conectar con la API de Gemini. Revisa tu conexión.');
+  }
+  if (!response.ok) throw new Error(await describeGeminiError(response));
+  return response;
+}
+
+// Reads Gemini's SSE stream: each event is a GenerateContentResponse.
+async function readGemini(response, { onText, onChunk } = {}) {
+  let text = '';
+  let finish = null;
+  await readSSE(response, (chunk) => {
+    if (chunk.error) throw new Error(chunk.error.message || 'Gemini devolvió un error.');
+    const cand = chunk.candidates?.[0];
+    if (chunk.promptFeedback?.blockReason) finish = 'SAFETY';
+    if (!cand) return;
+    for (const part of cand.content?.parts || []) {
+      if (part.thought || typeof part.text !== 'string') continue;
+      text += part.text;
+      onText && onText(part.text);
+    }
+    if (cand.finishReason) finish = cand.finishReason;
+    onChunk && onChunk(cand);
+  });
+  const blocked = ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION'].includes(finish);
+  return { text, stopReason: blocked ? 'refusal' : finish === 'MAX_TOKENS' ? 'max_tokens' : 'end' };
+}
+
+function geminiBody({ system, userText, maxTokens = 8000 }, tools) {
+  return {
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts: [{ text: userText }] }],
+    generationConfig: { maxOutputTokens: maxTokens },
+    ...(tools ? { tools } : {}),
+  };
+}
+
+async function geminiStreamText(opts, apiKey, onText) {
+  const response = await callGemini(GEMINI_WRITER, geminiBody(opts), apiKey);
+  return readGemini(response, { onText });
+}
+
+async function geminiWebAgent(opts, apiKey, onStep) {
+  const reported = new Set();
+  const onChunk = (cand) => {
+    if (!onStep) return;
+    for (const q of cand.groundingMetadata?.webSearchQueries || []) {
+      if (!reported.has(q)) { reported.add(q); onStep(`Buscando «${q}»`); }
+    }
+    for (const u of cand.urlContextMetadata?.urlMetadata || cand.url_context_metadata?.url_metadata || []) {
+      const url = u.retrievedUrl || u.retrieved_url;
+      if (url && !reported.has(url)) { reported.add(url); onStep(`Leyendo ${shortUrl(url)}`); }
+    }
+  };
+  const body = geminiBody({ ...opts, maxTokens: 8000 }, [{ google_search: {} }, { url_context: {} }]);
+  let response;
+  try {
+    response = await callGemini(GEMINI_SEARCHER, body, apiKey);
+  } catch (err) {
+    // If this model does not take URL context, search alone still works.
+    if (!/url_context|url context|tool/i.test(err.message)) throw err;
+    response = await callGemini(GEMINI_SEARCHER, { ...body, tools: [{ google_search: {} }] }, apiKey);
+  }
+  const { text, stopReason } = await readGemini(response, { onChunk });
+  if (stopReason === 'refusal') throw new Error('Gemini no ha querido hacer esta búsqueda. Prueba con otros datos.');
+  return text;
+}
+
+async function describeGeminiError(response) {
+  let message = '';
+  try { message = (await response.json())?.error?.message || ''; } catch { /* not JSON */ }
+  switch (response.status) {
+    case 400: return /api key/i.test(message) ? 'La API key de Gemini no es válida. Créala en aistudio.google.com/apikey.' : `Gemini rechazó la petición: ${message}`;
+    case 403: return 'Tu API key de Gemini no tiene permiso. Revísala en aistudio.google.com.';
+    case 429: return 'Has llegado al límite gratuito de Gemini por ahora. Espera un minuto o prueba mañana.';
+    case 503: return 'Gemini está saturado ahora mismo. Inténtalo en unos minutos.';
+    default:  return `Error de Gemini (${response.status})${message ? ': ' + message : ''}.`;
+  }
+}
+
 // ── Step 1: research a company once, keep its profile ─────────────────────
 const RESEARCH_SYSTEM = `Eres el agente de investigación de VineReach, un estudio de contenido con IA para marcas en España: bodegas sobre todo, y también restaurantes, tiendas y otros negocios.
 
@@ -159,7 +255,41 @@ Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y
 
 // Runs a request with the server-side web tools until the model finishes,
 // resuming pause_turn, and returns the final text. onStep reports each search.
-async function runWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, effort = 'medium' }, apiKey, onStep) {
+async function runWebAgent(opts, engine, onStep) {
+  return engine.provider === 'gemini'
+    ? geminiWebAgent(opts, engine.key, onStep)
+    : claudeWebAgent(opts, engine.key, onStep);
+}
+
+// Streams a plain text answer. onText(chunk) gets the text as it arrives.
+// Resolves to { text, stopReason } with stopReason 'end', 'max_tokens' or 'refusal'.
+async function streamText(opts, engine, onText) {
+  return engine.provider === 'gemini'
+    ? geminiStreamText(opts, engine.key, onText)
+    : claudeStreamText(opts, engine.key, onText);
+}
+
+async function claudeStreamText({ system, userText, maxTokens = 8000 }, apiKey, onText) {
+  const response = await callClaude({
+    max_tokens: maxTokens,
+    output_config: { effort: 'low' },
+    system,
+    messages: [{ role: 'user', content: userText }],
+  }, apiKey);
+  let text = '';
+  let stop = null;
+  await readSSE(response, (ev) => {
+    if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+      text += ev.delta.text;
+      onText && onText(ev.delta.text);
+    } else if (ev.type === 'message_delta' && ev.delta?.stop_reason) {
+      stop = ev.delta.stop_reason;
+    }
+  });
+  return { text, stopReason: stop === 'refusal' ? 'refusal' : stop === 'max_tokens' ? 'max_tokens' : 'end' };
+}
+
+async function claudeWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, effort = 'medium' }, apiKey, onStep) {
   const messages = [{ role: 'user', content: userText }];
   const body = {
     max_tokens: 16000,
@@ -203,8 +333,8 @@ async function runWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, effo
 /**
  * Researches a company and returns its profile ("ficha"). onStep(text) reports progress.
  */
-async function researchCompany(fuente, apiKey, { onStep } = {}) {
-  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText: `Empresa: ${fuente}` }, apiKey, onStep);
+async function researchCompany(fuente, engine, { onStep } = {}) {
+  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText: `Empresa: ${fuente}` }, engine, onStep);
   const ficha = extractJsonObject(text);
   if (!ficha || !ficha.nombre) throw new Error('El agente no devolvió una ficha válida. Vuelve a intentarlo.');
   for (const key of ['publicos', 'productos', 'datos', 'temas', 'fuentes']) {
@@ -259,7 +389,7 @@ Responde SOLO con un objeto JSON, sin markdown:
  * Plans content pieces for a company.
  * request: { piezas, dias, campana?, formato?, red?, idea?, redes[] }
  */
-async function planContent(ficha, request, recentTopics, apiKey) {
+async function planContent(ficha, request, recentTopics, engine) {
   const start = new Date();
   start.setDate(start.getDate() + 1);
   const dias = request.dias || 7;
@@ -279,17 +409,7 @@ async function planContent(ficha, request, recentTopics, apiKey) {
     recentTopics.length ? `Temas ya creados (no repetir):\n${recentTopics.map(t => `- ${t}`).join('\n')}` : '',
   ].filter(Boolean);
 
-  const response = await callClaude({
-    max_tokens: 8000,
-    output_config: { effort: 'low' },
-    system: PLANNER_SYSTEM,
-    messages: [{ role: 'user', content: lines.join('\n') }],
-  }, apiKey);
-
-  let text = '';
-  await readSSE(response, (ev) => {
-    if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') text += ev.delta.text;
-  });
+  const { text } = await streamText({ system: PLANNER_SYSTEM, userText: lines.join('\n'), maxTokens: 8000 }, engine);
 
   const plan = extractJsonObject(text);
   if (!plan || !Array.isArray(plan.piezas) || !plan.piezas.length) {
@@ -362,7 +482,7 @@ Captions:
  * revision: { instrucciones, anterior } to rewrite an existing draft.
  * Resolves to { slides, caption }.
  */
-async function writePiece(ficha, item, apiKey, { onSlide, revision } = {}) {
+async function writePiece(ficha, item, engine, { onSlide, revision } = {}) {
   const prompt = [
     describeFicha(ficha),
     '',
@@ -379,13 +499,6 @@ async function writePiece(ficha, item, apiKey, { onSlide, revision } = {}) {
     prompt.push('', 'Versión anterior:', revision.anterior, '', `Cambios que pide el cliente: ${revision.instrucciones}`,
       'Reescribe la pieza aplicando esos cambios y mantén lo que no se pide cambiar.');
   }
-
-  const response = await callClaude({
-    max_tokens: 8000,
-    output_config: { effort: 'low' },
-    system: WRITER_SYSTEM,
-    messages: [{ role: 'user', content: prompt.join('\n') }],
-  }, apiKey);
 
   const slides = [];
   let caption  = '';
@@ -408,25 +521,25 @@ async function writePiece(ficha, item, apiKey, { onSlide, revision } = {}) {
     }
   };
 
-  await readSSE(response, (event) => {
-    if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-      pending += event.delta.text;
+  ({ stopReason } = await streamText(
+    { system: WRITER_SYSTEM, userText: prompt.join('\n'), maxTokens: 8000 },
+    engine,
+    (chunk) => {
+      pending += chunk;
       let nl;
       while ((nl = pending.indexOf('\n')) !== -1) {
         handleLine(pending.slice(0, nl));
         pending = pending.slice(nl + 1);
       }
-    } else if (event.type === 'message_delta' && event.delta?.stop_reason) {
-      stopReason = event.delta.stop_reason;
-    }
-  });
+    },
+  ));
   if (pending.trim()) handleLine(pending);
 
   if (stopReason === 'refusal') {
-    throw new Error('Claude no ha querido generar este contenido. Prueba con otra idea.');
+    throw new Error('La IA no ha querido generar este contenido. Prueba con otra idea.');
   }
   if (!slides.length) {
-    throw new Error('La respuesta de Claude no tenía el formato esperado. Vuelve a intentarlo.');
+    throw new Error('La respuesta de la IA no tenía el formato esperado. Vuelve a intentarlo.');
   }
   slides.forEach((s, i) => {          // the CTA button only belongs on the last slide
     if (i < slides.length - 1) s.cta = null;
@@ -466,7 +579,7 @@ Cuando termines, responde SOLO con un objeto JSON, sin markdown:
 /**
  * Finds prospects for a company. request: { zona, tipo, cantidad, excluir[] }
  */
-async function findProspects(ficha, request, apiKey, { onStep } = {}) {
+async function findProspects(ficha, request, engine, { onStep } = {}) {
   const userText = [
     describeFicha(ficha),
     '',
@@ -476,7 +589,7 @@ async function findProspects(ficha, request, apiKey, { onStep } = {}) {
     request.excluir.length ? `Excluidos (ya están en la lista): ${request.excluir.join('; ')}` : '',
   ].filter(Boolean).join('\n');
 
-  const text = await runWebAgent({ system: PROSPECT_SYSTEM, userText, maxFetch: 4, maxSearch: 5 }, apiKey, onStep);
+  const text = await runWebAgent({ system: PROSPECT_SYSTEM, userText, maxFetch: 4, maxSearch: 5 }, engine, onStep);
   const result = extractJsonObject(text);
   if (!result || !Array.isArray(result.prospectos)) {
     throw new Error('El agente no devolvió una lista de clientes válida. Vuelve a intentarlo.');
@@ -522,7 +635,7 @@ Responde SOLO con un objeto JSON, sin markdown:
 /**
  * Writes the first email to a prospect. revision: { instrucciones, anterior }.
  */
-async function writeOutreach(ficha, prospect, content, apiKey, { revision } = {}) {
+async function writeOutreach(ficha, prospect, content, engine, { revision } = {}) {
   const lines = [
     describeFicha(ficha),
     '',
@@ -537,20 +650,8 @@ async function writeOutreach(ficha, prospect, content, apiKey, { revision } = {}
     lines.push('', `Versión anterior:\n${revision.anterior}`, '', `Cambios que pide el cliente: ${revision.instrucciones}`);
   }
 
-  const response = await callClaude({
-    max_tokens: 4000,
-    output_config: { effort: 'low' },
-    system: OUTREACH_SYSTEM,
-    messages: [{ role: 'user', content: lines.join('\n') }],
-  }, apiKey);
-
-  let text = '';
-  let stopReason = null;
-  await readSSE(response, (ev) => {
-    if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') text += ev.delta.text;
-    else if (ev.type === 'message_delta' && ev.delta?.stop_reason) stopReason = ev.delta.stop_reason;
-  });
-  if (stopReason === 'refusal') throw new Error('Claude no ha querido escribir este email.');
+  const { text, stopReason } = await streamText({ system: OUTREACH_SYSTEM, userText: lines.join('\n'), maxTokens: 4000 }, engine);
+  if (stopReason === 'refusal') throw new Error('La IA no ha querido escribir este email.');
 
   const email = extractJsonObject(text);
   if (!email || !email.cuerpo) throw new Error('El agente no devolvió un email válido.');

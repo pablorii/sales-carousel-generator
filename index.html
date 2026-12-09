@@ -23,10 +23,14 @@
 
         <div class="field key-field">
           <div class="key-header">
-            <label for="api-key">API key de Anthropic</label>
+            <span class="label">Motor de IA</span>
             <span id="mode-badge" class="mode-badge" data-mode="demo">Modo demo</span>
           </div>
-          <input type="password" id="api-key" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" />
+          <div class="segmented small" role="radiogroup" aria-label="Motor de IA">
+            <label><input type="radio" name="engine" value="gemini" checked /><span>Gemini · gratis</span></label>
+            <label><input type="radio" name="engine" value="claude" /><span>Claude · de pago</span></label>
+          </div>
+          <input type="password" id="api-key" class="mt-s" autocomplete="off" spellcheck="false" aria-label="API key" />
           <p id="mode-note" class="hint"></p>
           <button type="button" id="forget-key-btn" class="link-btn hidden">Olvidar clave</button>
         </div>

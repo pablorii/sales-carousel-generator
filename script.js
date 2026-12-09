@@ -4,7 +4,21 @@
 // for the agent (a content plan or a single piece) and an approval queue.
 // Data: store.js. Agent: ai.js. Image/PDF export: export.js.
 
-const API_KEY_STORAGE = 'scg_api_key';
+const ENGINES = {
+  gemini: {
+    storage: 'scg_gemini_key',
+    placeholder: 'API key de Google AI Studio',
+    noKey: 'Crea una API key gratis en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (sin tarjeta). Mientras, puedes explorar la empresa de ejemplo.',
+    withKey: 'Plan gratuito de Gemini: 0 €, con límites diarios. Google puede usar lo que envíes en el plan gratuito para mejorar sus productos. La clave se guarda solo en este navegador.',
+  },
+  claude: {
+    storage: 'scg_api_key',
+    placeholder: 'sk-ant-…',
+    noKey: 'Necesitas una API key de Anthropic (<a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a>). Se paga por uso.',
+    withKey: 'Claude, de pago por uso. Anthropic no entrena con lo que envías por la API. La clave se guarda solo en este navegador.',
+  },
+};
+const ENGINE_STORAGE = 'vr_engine';
 const EXAMPLE_FUENTE  = 'Bodega familiar en Ribera del Duero que elabora tintos de crianza y reserva con uva de viñedos viejos. Vende sobre todo a restaurantes de Madrid y Valladolid, quiere entrar en hoteles y abre su bodega a visitas los fines de semana.';
 const FORMAT_LABEL    = { carousel: 'Carrusel', post: 'Publicación', story: 'Story', reel: 'Reel' };
 const NET_LABEL       = { instagram: 'Instagram', linkedin: 'LinkedIn', tiktok: 'TikTok' };
@@ -56,16 +70,24 @@ const PROSPECT_GROUPS = {
   Store.recoverInterrupted();
   if (!Store.companies().length) seedDemoCompany();
 
-  apiKeyInput.value = localStorage.getItem(API_KEY_STORAGE) || '';
+  const savedEngine = localStorage.getItem(ENGINE_STORAGE);
+  if (ENGINES[savedEngine]) document.querySelector(`input[name="engine"][value="${savedEngine}"]`).checked = true;
+  document.querySelectorAll('input[name="engine"]').forEach(r => r.addEventListener('change', () => {
+    localStorage.setItem(ENGINE_STORAGE, currentProvider());
+    apiKeyInput.value = localStorage.getItem(ENGINES[currentProvider()].storage) || '';
+    updateMode();
+  }));
+  apiKeyInput.value = localStorage.getItem(ENGINES[currentProvider()].storage) || '';
   apiKeyInput.addEventListener('input', () => {
     const key = apiKeyInput.value.trim();
-    if (key) localStorage.setItem(API_KEY_STORAGE, key);
-    else     localStorage.removeItem(API_KEY_STORAGE);
+    const storage = ENGINES[currentProvider()].storage;
+    if (key) localStorage.setItem(storage, key);
+    else     localStorage.removeItem(storage);
     updateMode();
   });
   forgetKeyBtn.addEventListener('click', () => {
     apiKeyInput.value = '';
-    localStorage.removeItem(API_KEY_STORAGE);
+    localStorage.removeItem(ENGINES[currentProvider()].storage);
     updateMode();
   });
 
@@ -114,7 +136,14 @@ const PROSPECT_GROUPS = {
   render();
 })();
 
+function currentProvider() {
+  return document.querySelector('input[name="engine"]:checked').value;
+}
+
 function getApiKey() { return apiKeyInput.value.trim(); }
+
+// What ai.js needs to call the chosen model.
+function getEngine() { return { provider: currentProvider(), key: getApiKey() }; }
 
 // Only offer the networks where the chosen format exists.
 function syncNetworkOptions() {
@@ -126,11 +155,11 @@ function syncNetworkOptions() {
 
 function updateMode() {
   const ai = !!getApiKey();
+  const engine = ENGINES[currentProvider()];
   modeBadge.textContent = ai ? 'Agente activo' : 'Modo demo';
   modeBadge.dataset.mode = ai ? 'ai' : 'demo';
-  modeNote.textContent = ai
-    ? 'El agente usa Claude con tu clave. Se guarda solo en este navegador.'
-    : 'Puedes explorar la empresa de ejemplo. Añade tu API key de Anthropic para que el agente investigue y cree contenido.';
+  apiKeyInput.placeholder = engine.placeholder;
+  modeNote.innerHTML = ai ? engine.withKey : engine.noKey;
   forgetKeyBtn.classList.toggle('hidden', !ai);
   updateButtons();
 }
@@ -141,7 +170,7 @@ function updateButtons() {
   planBtn.disabled = busy || !ai;
   oneBtn.disabled  = busy || !ai;
   prosBtn.disabled = busy || !ai;
-  [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.title = ai ? '' : 'Añade tu API key para usar el agente');
+  [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.title = ai ? '' : 'Añade tu API key (Gemini es gratis) para usar el agente');
 }
 
 function setBusy(on) {
@@ -456,8 +485,8 @@ async function runTask(button, task) {
 
 function createCompany() {
   const fuente = fuenteInput.value.trim();
-  const apiKey = getApiKey();
-  if (!fuente || !apiKey) return;
+  const apiKey = getEngine();
+  if (!fuente || !apiKey.key) return;
 
   runTask(researchBtn, async () => {
     researchSteps.innerHTML = '';
@@ -540,7 +569,7 @@ function runSingle() {
 
 // Plans pieces for one company and writes each into its queue.
 async function planAndWrite(company, request) {
-  const apiKey = getApiKey();
+  const apiKey = getEngine();
   agentSteps.innerHTML = '';
   agentSection.classList.remove('hidden');
   currentTab = 'pending';
@@ -607,7 +636,7 @@ function revisePiece(pieceId, instrucciones) {
     Store.updatePiece(piece.id, { status: 'writing', slides: [], caption: '' });
     refreshPieceCard(Store.piece(piece.id));
     try {
-      const result = await writePiece(company.ficha, piece, getApiKey(), {
+      const result = await writePiece(company.ficha, piece, getEngine(), {
         revision: { instrucciones, anterior },
         onSlide: (_, soFar) => {
           Store.updatePiece(piece.id, { slides: [...soFar] });
@@ -747,7 +776,7 @@ function runProspects() {
   const company = Store.active();
   if (!company) return;
   runTask(prosBtn, async () => {
-    const apiKey = getApiKey();
+    const apiKey = getEngine();
     agentSteps.innerHTML = '';
     agentSection.classList.remove('hidden');
     currentPTab = 'pending';
@@ -803,7 +832,7 @@ function reviseOutreach(id, instrucciones) {
     Store.updateProspect(id, { status: 'writing' });
     refreshProspectCard(Store.prospect(id));
     try {
-      const email = await writeOutreach(company.ficha, p, approvedContent(company.id), getApiKey(), {
+      const email = await writeOutreach(company.ficha, p, approvedContent(company.id), getEngine(), {
         revision: { instrucciones, anterior: `Asunto: ${backup.asunto}\n${backup.cuerpo}` },
       });
       Store.updateProspect(id, { ...email, status: 'draft' });

@@ -16,7 +16,11 @@ Un agente de ventas y contenido con IA para bodegas, y también restaurantes y t
 
 Abre **https://pablorii.github.io/sales-carousel-generator/** en tu navegador. No hace falta instalar nada.
 
-Para usar el agente necesitas una **API Key de Anthropic** ([console.anthropic.com](https://console.anthropic.com)). Sin ella puedes explorar una empresa de ejemplo. La clave y los datos se guardan solo en tu navegador, y puedes exportar una copia en JSON.
+**Es gratis.** El agente funciona con el plan gratuito de Gemini: crea una API key en [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (sin tarjeta) y pégala en la app. El plan gratuito tiene límites diarios, que sobran para el uso normal, y Google puede usar lo que se envía para mejorar sus productos.
+
+Si prefieres Claude, puedes cambiar de motor y usar una API key de Anthropic, que se paga por uso.
+
+Sin clave puedes explorar una empresa de ejemplo. Las claves y los datos se guardan solo en tu navegador, y puedes exportar una copia en JSON.
 
 ### En local
 

@@ -12,7 +12,12 @@ npx serve .
 python -m http.server 8080
 ```
 
-The app calls the Anthropic API directly from the browser with the header `anthropic-dangerous-direct-browser-access: true`. Users provide their own API key (stored in `localStorage` under `scg_api_key`). Without a key the agent buttons are disabled and a demo company with sample pieces is shown.
+The agent runs on one of two engines, chosen in the sidebar and called directly from the browser with the user's own key:
+
+- **Gemini (default, free tier of Google AI Studio)** — `gemini-3.8-flash` writes; `gemini-2.5-flash-lite` with `google_search` + `url_context` does the web steps (its free tier includes 500 grounded requests/day). Key in `localStorage` `scg_gemini_key`. If the model rejects `url_context`, the call is retried with search only.
+- **Claude (paid)** — `claude-opus-5-5` with server-side `web_fetch` / `web_search`. Needs the header `anthropic-dangerous-direct-browser-access: true`. Key in `scg_api_key`.
+
+Without a key the agent buttons are disabled and a demo company with sample pieces is shown.
 
 ## What it is
 
@@ -23,7 +28,7 @@ VineReach Studio: a content agent for several brands at once (wineries first, al
 No framework, no dependencies, no build. Scripts load in this order:
 
 - **`store.js`** — `Store`: companies, pieces and prospects in `localStorage` (`vr_studio_v1`). Every piece and prospect has a `companyId` and every query filters by it, so companies never mix. JSON export/import.
-- **`ai.js`** — the agent on the Claude API (`claude-opus-5-5`, streaming):
+- **`ai.js`** — the agent. `streamText()` and `runWebAgent()` dispatch to the Gemini or Claude implementation; everything above them is provider-agnostic:
   - `researchCompany()` — server-side `web_fetch` / `web_search`, resumes `pause_turn` (sending the container id back), returns the ficha.
   - `planContent()` — decides pieces (format, network, date, time, topic, goal, angle, structure) for the period and campaign. `FORMATS` sets slide counts and allowed networks: carousel 4–10 and post 1 (Instagram/LinkedIn), story 1–5 (Instagram), reel 3–6 scenes (Instagram/TikTok).
   - `runWebAgent()` — shared loop for the web-tool calls (research and prospecting).
@@ -46,6 +51,7 @@ prospect = { id, companyId, nombre, tipo, zona, web, email, telefono, porQue, ga
 slide   = { theme, tag, headline /* may contain <em> */, body|null, bullets[]|null, cta|null, sticker|null, visual }
 ```
 
-## Key constraint
+## Key constraints
 
-Keep `anthropic-dangerous-direct-browser-access: true` on every browser fetch to the API; without it the API rejects cross-origin requests.
+- Keep `anthropic-dangerous-direct-browser-access: true` on every browser fetch to the Anthropic API; without it the API rejects cross-origin requests.
+- The default must stay free: Gemini free tier, no backend, no paid services.
