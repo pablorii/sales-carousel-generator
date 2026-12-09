@@ -11,7 +11,7 @@
     <header>
       <h1>VineReach Studio</h1>
       <p class="subtitle-demo">Demo interactiva - Fase 1 de VineReach: Sistema de ventas AI para bodegas</p>
-      <p>Un agente de contenido para cada empresa: investiga, planifica y escribe carruseles, publicaciones y stories. Tú apruebas.</p>
+      <p>Un agente de contenido para cada marca: investiga, planifica el calendario y escribe carruseles, publicaciones, stories y reels. Tú apruebas.</p>
     </header>
 
     <main class="studio">
@@ -48,7 +48,7 @@
           <p class="hint">El agente la investiga una vez y guarda su ficha. A partir de ahí crea su contenido sin volver a preguntarte.</p>
           <div class="field">
             <label for="fuente">Web o descripción</label>
-            <textarea id="fuente" rows="3" placeholder="Pega la web (https://…) o descríbela: «Bodega familiar en Ribera del Duero, tintos de crianza, vende a restaurantes de Madrid»"></textarea>
+            <textarea id="fuente" rows="3" placeholder="Pega la web (https://…) o descríbela: «Bodega familiar en Ribera del Duero, tintos de crianza, vende a restaurantes de Madrid». También vale un restaurante o una tienda."></textarea>
             <button type="button" id="load-example-btn" class="link-btn">Usar un ejemplo</button>
           </div>
           <button id="research-btn" class="btn-primary narrow" disabled>Investigar y crear ficha</button>
@@ -70,18 +70,28 @@
 
           <div class="orders">
             <div class="order">
-              <div class="order-title">Plan de contenido</div>
-              <p class="hint">El agente decide qué publicar y lo deja redactado en Pendientes.</p>
+              <div class="order-title">Calendario de contenido</div>
+              <p class="hint">El agente decide qué publicar, cuándo y a qué hora, y lo deja redactado en Pendientes.</p>
+              <input type="text" id="plan-goal" placeholder="Objetivo (opcional): vender más en Navidad, llenar las catas de enero…" />
               <div class="order-row">
+                <select id="plan-days" aria-label="Periodo">
+                  <option value="7">1 semana</option>
+                  <option value="14">2 semanas</option>
+                </select>
                 <select id="plan-count" aria-label="Número de piezas">
                   <option value="3">3 piezas</option>
                   <option value="5" selected>5 piezas</option>
                   <option value="7">7 piezas</option>
+                  <option value="10">10 piezas</option>
+                  <option value="14">14 piezas</option>
                 </select>
+              </div>
+              <div class="order-row">
                 <label class="check"><input type="checkbox" id="net-instagram" checked /> Instagram</label>
+                <label class="check"><input type="checkbox" id="net-tiktok" /> TikTok</label>
                 <label class="check"><input type="checkbox" id="net-linkedin" checked /> LinkedIn</label>
               </div>
-              <button id="plan-btn" class="btn-primary">Preparar plan</button>
+              <button id="plan-btn" class="btn-primary">Preparar calendario</button>
             </div>
 
             <div class="order">
@@ -91,9 +101,11 @@
                   <option value="carousel">Carrusel</option>
                   <option value="post">Publicación</option>
                   <option value="story">Story</option>
+                  <option value="reel">Reel</option>
                 </select>
                 <select id="one-network" aria-label="Red">
                   <option value="instagram">Instagram</option>
+                  <option value="tiktok">TikTok</option>
                   <option value="linkedin">LinkedIn</option>
                 </select>
               </div>
@@ -107,6 +119,7 @@
           </div>
 
           <nav class="tabs" role="tablist">
+            <button class="tab" data-tab="calendar" role="tab">Calendario <span id="count-calendar" class="count">0</span></button>
             <button class="tab active" data-tab="pending" role="tab">Pendientes <span id="count-pending" class="count">0</span></button>
             <button class="tab" data-tab="approved" role="tab">Aprobadas <span id="count-approved" class="count">0</span></button>
             <button class="tab" data-tab="discarded" role="tab">Descartadas <span id="count-discarded" class="count">0</span></button>

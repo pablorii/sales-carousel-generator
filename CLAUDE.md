@@ -16,7 +16,7 @@ The app calls the Anthropic API directly from the browser with the header `anthr
 
 ## What it is
 
-VineReach Studio: a content agent for several wineries/companies at once. Each company is researched once and keeps a profile ("ficha"). The agent plans and writes carousels, single posts and stories for Instagram or LinkedIn; the user approves, asks for changes in one sentence, or discards.
+VineReach Studio: a content agent for several brands at once (wineries first, also restaurants and shops). Each company is researched once and keeps a profile ("ficha"). The agent plans a 1–2 week calendar (optionally around a campaign goal) with a suggested date and time per piece, and writes carousels, single posts, stories and reels for Instagram, TikTok or LinkedIn; the user approves, asks for changes in one sentence, or discards.
 
 ## Architecture
 
@@ -25,19 +25,19 @@ No framework, no dependencies, no build. Scripts load in this order:
 - **`store.js`** — `Store`: companies and pieces in `localStorage` (`vr_studio_v1`). Every piece has a `companyId` and every query filters by it, so companies never mix. JSON export/import.
 - **`ai.js`** — the agent on the Claude API (`claude-opus-5-5`, streaming):
   - `researchCompany()` — server-side `web_fetch` / `web_search`, resumes `pause_turn` (sending the container id back), returns the ficha.
-  - `planContent()` — decides pieces (format, network, topic, goal, angle, structure). Story is always Instagram. Carousel 4–10 slides, post 1, story 1–5.
-  - `writePiece()` — writes a piece as JSON Lines so slides render while streaming; also used for revisions (`revision: { instrucciones, anterior }`). Output is sanitized in `sanitizeSlide`: only `<em>` survives.
+  - `planContent()` — decides pieces (format, network, date, time, topic, goal, angle, structure) for the period and campaign. `FORMATS` sets slide counts and allowed networks: carousel 4–10 and post 1 (Instagram/LinkedIn), story 1–5 (Instagram), reel 3–6 scenes (Instagram/TikTok).
+  - `writePiece()` — writes a piece as JSON Lines so slides render while streaming, then `{caption, hashtags}`; also used for revisions (`revision: { instrucciones, anterior }`). Output is sanitized in `sanitizeSlide`: only `<em>` survives. For reels each slide is a scene (tag = timing, headline = on-screen text, body = voice/action).
 - **`export.js`** — draws slides on canvas (1080×1350, or 1080×1920 for stories) and writes PDF or ZIP files by hand.
-- **`script.js`** — UI: sidebar of companies, workspace with ficha, plan/single-piece orders, approval tabs, piece cards with their own carousel, demo company seed.
+- **`script.js`** — UI: sidebar of companies, workspace with ficha, calendar/single-piece orders, tabs (calendar, pending, approved, discarded), piece cards with their own carousel, reel script download, demo company seed.
 - **`style.css`** — all styles. Slide themes are data-attribute-driven (`data-theme="hook|problem|solution|feature|proof|cta|default"`).
 
 ## Data model
 
 ```js
-company = { id, demo?, fuente, redes: ["instagram","linkedin"], ficha: { nombre, ubicacion, resumen, tono, publicos[], productos[], datos[], temas[], fuentes[] } }
-piece   = { id, companyId, formato: "carousel"|"post"|"story", red: "instagram"|"linkedin",
+company = { id, demo?, fuente, redes: ["instagram","tiktok","linkedin"], ficha: { nombre, sector, ubicacion, resumen, tono, publicos[], productos[], datos[], temas[], fuentes[] } }
+piece   = { id, companyId, formato: "carousel"|"post"|"story"|"reel", red: "instagram"|"tiktok"|"linkedin", fecha, hora, motivoHora, campana,
             status: "writing"|"draft"|"approved"|"published"|"discarded",
-            tema, objetivo, angulo, estructura[], slides[], caption, history[] }
+            tema, objetivo, angulo, estructura[], slides[], caption, hashtags[], history[] }
 slide   = { theme, tag, headline /* may contain <em> */, body|null, bullets[]|null, cta|null, sticker|null, visual }
 ```
 

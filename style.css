@@ -613,8 +613,8 @@ main.studio { grid-template-columns: 280px 1fr; align-items: start; }
 
 /* Previews keep the export ratio: 4:5, or 9:16 for stories */
 .piece-preview .slide { aspect-ratio: 4 / 5; min-height: 0; padding: 1.4rem 1.5rem; }
-.piece-preview .fmt-story .slide { aspect-ratio: 9 / 16; }
-.piece-preview .fmt-story { max-width: 230px; margin: 0 auto; }
+.piece-preview .fmt-story .slide, .piece-preview .fmt-reel .slide { aspect-ratio: 9 / 16; }
+.piece-preview .fmt-story, .piece-preview .fmt-reel { max-width: 230px; margin: 0 auto; }
 .piece-preview .slide-headline { font-size: 1.15rem; margin-bottom: 0.6rem; }
 .piece-preview .slide-body, .piece-preview .slide-bullets li { font-size: 0.8rem; line-height: 1.5; }
 .piece-preview .slide-tag { font-size: 0.6rem; margin-bottom: 0.6rem; }
@@ -623,3 +623,23 @@ main.studio { grid-template-columns: 280px 1fr; align-items: start; }
 .slide-sticker { margin-top: 0.9rem; background: rgba(255,255,255,0.94); color: #1a1a23; border-radius: 12px; padding: 0.5rem 0.7rem; font-size: 0.78rem; font-weight: 600; }
 .piece-preview .carousel-nav { padding-top: 0.5rem; }
 .piece-preview .nav-btn { width: 30px; height: 30px; font-size: 0.85rem; }
+
+.pill.net-tiktok { color: #7ee8e0; border-color: rgba(126,232,224,0.35); }
+.pill.when { color: var(--text); }
+.hashtags { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.hashtags span { font-size: 0.76rem; color: #a89af7; background: rgba(124,106,247,0.12); border-radius: 6px; padding: 0.1rem 0.45rem; }
+.order input[type="text"] { width: 100%; }
+
+.cal-day { margin-bottom: 1.1rem; }
+.cal-date::first-letter { text-transform: uppercase; }
+.cal-date { font-size: 0.82rem; font-weight: 700; color: var(--muted); margin-bottom: 0.4rem; }
+.cal-row {
+  width: 100%; display: flex; align-items: center; gap: 0.5rem; text-align: left;
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); font: inherit; font-size: 0.9rem; padding: 0.55rem 0.8rem; margin-bottom: 0.35rem; cursor: pointer;
+}
+.cal-row:hover { border-color: var(--accent); }
+.cal-time { font-variant-numeric: tabular-nums; font-weight: 700; width: 3.2rem; flex-shrink: 0; }
+.cal-topic { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.piece.flash { animation: flash 1.6s ease-out; }
+@keyframes flash { from { box-shadow: 0 0 0 2px var(--accent); } to { box-shadow: 0 0 0 2px transparent; } }

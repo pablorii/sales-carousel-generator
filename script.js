@@ -6,8 +6,14 @@
 
 const API_KEY_STORAGE = 'scg_api_key';
 const EXAMPLE_FUENTE  = 'Bodega familiar en Ribera del Duero que elabora tintos de crianza y reserva con uva de viñedos viejos. Vende sobre todo a restaurantes de Madrid y Valladolid, quiere entrar en hoteles y abre su bodega a visitas los fines de semana.';
-const FORMAT_LABEL    = { carousel: 'Carrusel', post: 'Publicación', story: 'Story' };
-const NET_LABEL       = { instagram: 'Instagram', linkedin: 'LinkedIn' };
+const FORMAT_LABEL    = { carousel: 'Carrusel', post: 'Publicación', story: 'Story', reel: 'Reel' };
+const NET_LABEL       = { instagram: 'Instagram', linkedin: 'LinkedIn', tiktok: 'TikTok' };
+const STATUS_GROUPS   = {
+  calendar:  ['writing', 'draft', 'approved', 'published'],
+  pending:   ['writing', 'draft'],
+  approved:  ['approved', 'published'],
+  discarded: ['discarded'],
+};
 
 let busy = false;           // one agent task at a time
 let currentTab = 'pending';
@@ -64,9 +70,8 @@ const oneBtn        = $('one-btn');
   $('delete-company-btn').addEventListener('click', deleteCompany);
   planBtn.addEventListener('click', runPlan);
   oneBtn.addEventListener('click', runSingle);
-  $('one-format').addEventListener('change', () => {
-    if ($('one-format').value === 'story') $('one-network').value = 'instagram';
-  });
+  $('one-format').addEventListener('change', syncNetworkOptions);
+  syncNetworkOptions();
 
   document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
     currentTab = tab.dataset.tab;
@@ -89,6 +94,14 @@ const oneBtn        = $('one-btn');
 })();
 
 function getApiKey() { return apiKeyInput.value.trim(); }
+
+// Only offer the networks where the chosen format exists.
+function syncNetworkOptions() {
+  const allowed = FORMATS[$('one-format').value].redes;
+  const select = $('one-network');
+  [...select.options].forEach(o => { o.disabled = !allowed.includes(o.value); });
+  if (!allowed.includes(select.value)) select.value = allowed[0];
+}
 
 function updateMode() {
   const ai = !!getApiKey();
@@ -132,6 +145,7 @@ function render() {
   fichaCard.classList.add('hidden');
   $('toggle-ficha-btn').textContent = 'Ver ficha';
   $('net-instagram').checked = company.redes.includes('instagram');
+  $('net-tiktok').checked    = company.redes.includes('tiktok');
   $('net-linkedin').checked  = company.redes.includes('linkedin');
   renderPieces();
 }
@@ -173,28 +187,63 @@ function fichaHTML(company) {
 function renderPieces() {
   const company = Store.active();
   if (!company) return;
-  const groups = {
-    pending:   ['writing', 'draft'],
-    approved:  ['approved', 'published'],
-    discarded: ['discarded'],
-  };
-  for (const [tab, statuses] of Object.entries(groups)) {
+  for (const [tab, statuses] of Object.entries(STATUS_GROUPS)) {
     $(`count-${tab}`).textContent = Store.pieces(company.id, statuses).length;
   }
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === currentTab));
 
-  const pieces = Store.pieces(company.id, groups[currentTab]);
+  const pieces = Store.pieces(company.id, STATUS_GROUPS[currentTab]).sort(bySchedule);
   pieceList.innerHTML = '';
   if (!pieces.length) {
     const empty = {
-      pending:   'No hay nada pendiente. Pide un plan de contenido o una pieza suelta.',
+      calendar:  'El calendario está vacío. Pide al agente un calendario de contenido.',
+      pending:   'No hay nada pendiente. Pide un calendario o una pieza suelta.',
       approved:  'Aún no has aprobado nada.',
       discarded: 'No hay piezas descartadas.',
     }[currentTab];
     pieceList.innerHTML = `<p class="empty">${empty}</p>`;
     return;
   }
+  if (currentTab === 'calendar') return renderCalendar(pieces);
   pieces.forEach(p => pieceList.appendChild(pieceCard(p, company)));
+}
+
+function bySchedule(a, b) {
+  return `${a.fecha || '9999'} ${a.hora || ''} ${a.createdAt}`.localeCompare(`${b.fecha || '9999'} ${b.hora || ''} ${b.createdAt}`);
+}
+
+function formatDay(iso, long = false) {
+  const d = new Date(`${iso}T12:00:00`);
+  return d.toLocaleDateString('es-ES', long
+    ? { weekday: 'long', day: 'numeric', month: 'long' }
+    : { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+function renderCalendar(pieces) {
+  const byDay = {};
+  pieces.forEach(p => { (byDay[p.fecha || 'sin fecha'] = byDay[p.fecha || 'sin fecha'] || []).push(p); });
+  const statusLabel = { writing: 'Escribiendo', draft: 'Pendiente', approved: 'Aprobada', published: 'Publicada' };
+
+  pieceList.innerHTML = Object.entries(byDay).map(([day, items]) => `
+<section class="cal-day">
+  <h3 class="cal-date">${day === 'sin fecha' ? 'Sin fecha' : esc(formatDay(day, true))}</h3>
+  ${items.map(p => `
+  <button class="cal-row" data-id="${p.id}" title="${esc(p.motivoHora || '')}">
+    <span class="cal-time">${esc(p.hora || '—')}</span>
+    <span class="pill">${FORMAT_LABEL[p.formato]}</span>
+    <span class="pill net-${p.red}">${NET_LABEL[p.red]}</span>
+    <span class="cal-topic">${esc(p.tema)}</span>
+    <span class="pill status-${p.status}">${statusLabel[p.status]}</span>
+  </button>`).join('')}
+</section>`).join('');
+
+  pieceList.querySelectorAll('.cal-row').forEach(row => row.addEventListener('click', () => {
+    const piece = Store.piece(row.dataset.id);
+    currentTab = ['approved', 'published'].includes(piece.status) ? 'approved' : 'pending';
+    renderPieces();
+    const card = pieceList.querySelector(`[data-piece="${piece.id}"]`);
+    if (card) { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); card.classList.add('flash'); }
+  }));
 }
 
 function refreshPieceCard(piece) {
@@ -217,18 +266,20 @@ function pieceCard(piece, company) {
   card.innerHTML = `
 <div class="piece-head">
   <div class="piece-tags">
+    ${piece.fecha ? `<span class="pill when" title="${esc(piece.motivoHora ? 'Hora sugerida: ' + piece.motivoHora : 'Hora sugerida')}">${esc(formatDay(piece.fecha))} · ${esc(piece.hora || '')}</span>` : ''}
     <span class="pill">${FORMAT_LABEL[piece.formato]}</span>
     <span class="pill net-${piece.red}">${NET_LABEL[piece.red]}</span>
     <span class="pill status-${piece.status}">${statusLabel}</span>
   </div>
   <h3 class="piece-title">${esc(piece.tema)}</h3>
-  ${piece.objetivo ? `<p class="piece-goal">${esc(piece.objetivo)}</p>` : ''}
+  ${piece.objetivo ? `<p class="piece-goal">${esc(piece.objetivo)}${piece.campana ? ` · Campaña: ${esc(piece.campana)}` : ''}</p>` : ''}
 </div>
 <div class="piece-body">
   <div class="piece-preview"></div>
   <div class="piece-side">
     <div class="section-label">${piece.formato === 'story' ? 'Nota para publicar' : 'Caption'}</div>
     <pre class="caption-box">${esc(piece.caption || (piece.status === 'writing' ? '…' : ''))}</pre>
+    ${(piece.hashtags || []).length ? `<div class="hashtags">${piece.hashtags.map(h => `<span>${esc(h)}</span>`).join('')}</div>` : ''}
     <div class="piece-actions"></div>
     <div class="revise hidden">
       <input type="text" placeholder="Qué cambiar: más corto, otro gancho, menciona la cata del sábado…" />
@@ -259,9 +310,13 @@ function pieceCard(piece, company) {
     });
     add('Descartar', () => setStatus(piece, 'discarded'));
   } else if (piece.status === 'approved' || piece.status === 'published') {
-    add(piece.slides.length > 1 ? 'Descargar imágenes' : 'Descargar imagen', (b) => downloadImages(piece, company, b), 'btn-highlight');
-    if (piece.red === 'linkedin' && piece.formato !== 'story') add('PDF', (b) => downloadPDF(piece, company, b));
-    add('Copiar caption', (b) => copyText(piece.caption, b));
+    if (piece.formato === 'reel') {
+      add('Descargar guion', () => downloadScript(piece, company), 'btn-highlight');
+    } else {
+      add(piece.slides.length > 1 ? 'Descargar imágenes' : 'Descargar imagen', (b) => downloadImages(piece, company, b), 'btn-highlight');
+    }
+    if (piece.red === 'linkedin' && ['carousel', 'post'].includes(piece.formato)) add('PDF', (b) => downloadPDF(piece, company, b));
+    add('Copiar caption', (b) => copyText(fullCaption(piece), b));
     if (piece.status === 'approved') add('Marcar publicada', () => setStatus(piece, 'published'));
     add('Volver a pendientes', () => setStatus(piece, 'draft'));
   } else {
@@ -412,6 +467,7 @@ function selectedNetworks(company) {
   const redes = [];
   if ($('net-instagram').checked) redes.push('instagram');
   if ($('net-linkedin').checked)  redes.push('linkedin');
+  if ($('net-tiktok').checked)    redes.push('tiktok');
   if (!redes.length) throw new Error('Elige al menos una red.');
   Store.updateCompany(company.id, { redes });
   return redes;
@@ -422,7 +478,12 @@ function runPlan() {
   if (!company) return;
   runTask(planBtn, async () => {
     const redes = selectedNetworks(company);
-    await planAndWrite(company, { piezas: Number($('plan-count').value), redes });
+    await planAndWrite(company, {
+      piezas: Number($('plan-count').value),
+      dias: Number($('plan-days').value),
+      campana: $('plan-goal').value.trim(),
+      redes,
+    });
   });
 }
 
@@ -433,7 +494,8 @@ function runSingle() {
     await planAndWrite(company, {
       piezas: 1,
       formato: $('one-format').value,
-      red: $('one-format').value === 'story' ? 'instagram' : $('one-network').value,
+      red: $('one-network').value,
+      dias: 7,
       idea: $('one-idea').value.trim(),
       redes: company.redes,
     });
@@ -449,7 +511,7 @@ async function planAndWrite(company, request) {
   currentTab = 'pending';
   renderPieces();
 
-  const planning = logTo(agentSteps, `Planificando para ${company.ficha.nombre}…`, 'active');
+  const planning = logTo(agentSteps, `Planificando para ${company.ficha.nombre}${request.campana ? ` con el objetivo «${request.campana}»` : ''}…`, 'active');
   const plan = await planContent(company.ficha, request, Store.recentTopics(company.id), apiKey);
   planning.textContent = plan.length === 1
     ? `Plan: ${FORMAT_LABEL[plan[0].formato].toLowerCase()} para ${NET_LABEL[plan[0].red]}`
@@ -557,6 +619,30 @@ function downloadPDF(piece, company, btn) {
   });
 }
 
+function fullCaption(piece) {
+  return [piece.caption, (piece.hashtags || []).join(' ')].filter(Boolean).join('\n\n');
+}
+
+function downloadScript(piece, company) {
+  const lines = [
+    `${company.ficha.nombre} · Reel para ${NET_LABEL[piece.red]}`,
+    `${piece.tema}`,
+    piece.fecha ? `Publicar: ${formatDay(piece.fecha, true)} a las ${piece.hora}` : '',
+    '',
+    ...piece.slides.map((s, i) => [
+      `ESCENA ${i + 1}${s.tag ? ` (${stripTags(s.tag)})` : ''}`,
+      `Texto en pantalla: ${stripTags(s.headline)}`,
+      s.body ? `Voz / acción: ${stripTags(s.body)}` : '',
+      s.visual ? `Plano: ${s.visual}` : '',
+      s.cta ? `Llamada a la acción: ${stripTags(s.cta)}` : '',
+      '',
+    ].filter(Boolean).join('\n') + '\n'),
+    'CAPTION',
+    fullCaption(piece),
+  ];
+  saveBlob(new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' }), `${fileBase(piece, company)}.txt`);
+}
+
 function copyText(text, btn) {
   navigator.clipboard.writeText(text || '').then(() => {
     const original = btn.textContent;
@@ -572,6 +658,7 @@ function seedDemoCompany() {
     fuente: EXAMPLE_FUENTE,
     ficha: {
       nombre: 'Bodega Ejemplo',
+      sector: 'bodega',
       ubicacion: 'DO Ribera del Duero (ficticia)',
       resumen: 'Bodega familiar de ejemplo con tintos de crianza y reserva de viñedos viejos. Vende a restaurantes de Madrid y Valladolid y abre a visitas los fines de semana.',
       tono: 'Cercano, de campo y con orgullo de oficio, sin pedantería',
@@ -583,10 +670,13 @@ function seedDemoCompany() {
     },
   });
 
+  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return isoDate(d); };
+  const campana = 'Que los restaurantes pongan nuestro reserva en la carta de Navidad';
   const s = (theme, tag, headline, body, extra = {}) => ({ theme, tag, headline, body, bullets: null, cta: null, sticker: null, visual: '', ...extra });
 
   Store.addPiece(company.id, {
-    formato: 'carousel', red: 'linkedin', status: 'draft',
+    formato: 'carousel', red: 'linkedin', status: 'draft', campana,
+    fecha: day(1), hora: '09:30', motivoHora: 'Dueños de restaurante revisan LinkedIn antes del servicio',
     tema: 'Por qué tu carta necesita un tinto con historia',
     objetivo: 'Conseguir que restaurantes pidan muestras',
     angulo: 'Las viñas viejas como argumento de venta en sala',
@@ -598,21 +688,25 @@ function seedDemoCompany() {
       s('feature', 'En sala', 'Un vino fácil de recomendar se vende solo', 'Te damos una ficha de una línea para el equipo de sala y formamos a tus camareros con una cata.', { visual: 'Camarero sirviendo en la mesa.' }),
       s('cta', 'Siguiente paso', '¿Lo probamos en tu carta este mes?', 'Te enviamos dos botellas de muestra sin compromiso.', { cta: 'Pedir muestras', visual: 'Dos botellas sobre una barra de madera.' }),
     ],
-    caption: 'Tu cliente no pide «un crianza». Pide una historia.\n\nEn sala, el vino que se recomienda es el que se vende. Por eso cada botella nuestra llega con una frase que tu equipo puede contar en veinte segundos.\n\n¿Cuántos vinos de tu carta sabría recomendar tu camarero ahora mismo?\n\n#vino #hostelería #RiberaDelDuero #restaurantes #cartaDeVinos',
+    caption: 'Tu cliente no pide «un crianza». Pide una historia.\n\nEn sala, el vino que se recomienda es el que se vende. Por eso cada botella nuestra llega con una frase que tu equipo puede contar en veinte segundos.\n\n¿Cuántos vinos de tu carta sabría recomendar tu camarero ahora mismo?',
+    hashtags: ['#vino', '#hostelería', '#RiberaDelDuero', '#restaurantes', '#cartaDeVinos'],
   });
 
   Store.addPiece(company.id, {
     formato: 'post', red: 'instagram', status: 'draft',
+    fecha: day(2), hora: '20:30', motivoHora: 'Momento de más uso de Instagram entre semana',
     tema: 'Vendimia de viñas viejas',
     objetivo: 'Conectar con enoturistas',
     angulo: 'El trabajo a mano detrás de cada botella',
     estructura: ['mensaje principal'],
     slides: [s('hook', 'Vendimia', 'Cepas de <em>80 años</em>. Se vendimian a mano, una a una.', null, { visual: 'Manos cortando un racimo de tempranillo.' })],
-    caption: 'Hay viñas que no admiten prisas 🍇 Así empieza cada botella de nuestro reserva.\n\n¿Te vienes a verlo un sábado?\n\n#vendimia #vino #enoturismo #RiberaDelDuero #viñasviejas #bodega',
+    caption: 'Hay viñas que no admiten prisas 🍇 Así empieza cada botella de nuestro reserva.\n\n¿Te vienes a verlo un sábado?',
+    hashtags: ['#vendimia', '#vino', '#enoturismo', '#RiberaDelDuero', '#viñasviejas', '#bodega'],
   });
 
   Store.addPiece(company.id, {
     formato: 'story', red: 'instagram', status: 'draft',
+    fecha: day(4), hora: '12:00', motivoHora: 'Antes de comer, cuando se decide el plan del finde',
     tema: 'Encuesta de maridaje para el fin de semana',
     objetivo: 'Generar interacción y visitas',
     angulo: 'Pregunta sencilla y planazo de sábado',
@@ -623,6 +717,23 @@ function seedDemoCompany() {
       s('cta', 'Sábado', 'Pruébalo aquí, con nosotros', 'Visita y cata cada sábado a las 12:00.', { cta: 'Reserva por DM', visual: 'Sala de barricas con luz cálida.' }),
     ],
     caption: 'Añadir sticker de encuesta en la primera pantalla y enlace a reservas en la última. Música acústica suave.',
+  });
+
+  Store.addPiece(company.id, {
+    formato: 'reel', red: 'tiktok', status: 'draft', campana,
+    fecha: day(5), hora: '19:00', motivoHora: 'Pico de TikTok al salir del trabajo',
+    tema: 'Lo que pasa en la bodega antes de tu cena de Navidad',
+    objetivo: 'Dar visibilidad al reserva antes de las fiestas',
+    angulo: 'Detrás de las cámaras, del viñedo a la mesa en 20 segundos',
+    estructura: ['gancho', 'barrica', 'mesa', 'llamada a la acción'],
+    slides: [
+      s('hook', '0–3 s', 'Esta botella tiene 80 años', 'Voz: «Bueno, la botella no. Las cepas sí.»', { visual: 'Primer plano de una botella; corte rápido a una cepa retorcida.' }),
+      s('feature', '3–8 s', '18 meses en barrica', 'Voz: «Luego se queda año y medio aquí, a oscuras, sin prisa.»', { visual: 'Travelling lento por la sala de barricas.' }),
+      s('proof', '8–14 s', 'Y termina aquí', 'Se sirve una copa en una mesa navideña con cordero asado.', { visual: 'Mesa de Navidad, copa llenándose a cámara lenta.' }),
+      s('cta', '14–18 s', 'Búscalo en tu restaurante', 'Voz: «Si no lo tienen, diles que nos llamen.»', { cta: 'Síguenos', visual: 'Logo de la bodega sobre la botella.' }),
+    ],
+    caption: 'De la cepa a tu mesa de Navidad 🎄🍷 ¿Ya sabes qué vas a abrir?',
+    hashtags: ['#vino', '#navidad', '#bodega', '#winetok'],
   });
 
   Store.setActive(company.id);

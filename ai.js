@@ -131,23 +131,24 @@ async function streamMessage(body, apiKey, onBlockDone) {
 }
 
 // ── Step 1: research a company once, keep its profile ─────────────────────
-const RESEARCH_SYSTEM = `Eres el agente de investigación de VineReach, un estudio de contenido con IA para bodegas y empresas del vino en España.
+const RESEARCH_SYSTEM = `Eres el agente de investigación de VineReach, un estudio de contenido con IA para marcas en España: bodegas sobre todo, y también restaurantes, tiendas y otros negocios.
 
 Tu trabajo: conocer a fondo una empresa para poder crear su contenido en redes durante meses sin volver a preguntar.
 
 Cómo trabajar:
-- Si te dan una URL, léela con web_fetch. Usa web_search para completar lo que falte (denominación de origen, vinos, premios, historia, a quién vende, cómo se comunica en redes). Haz como mucho 4 búsquedas.
+- Si te dan una URL, léela con web_fetch. Usa web_search para completar lo que falte (productos, premios, historia, a quién vende, cómo se comunica en redes; en bodegas también denominación de origen y vinos). Haz como mucho 4 búsquedas.
 - Si solo te dan una descripción, busca la empresa por su nombre si lo hay. Si no hay nada que buscar, trabaja con la descripción.
 - No inventes datos. Lo que no encuentres, déjalo fuera.
 
 Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y sin markdown:
 {
   "nombre": "nombre de la empresa",
+  "sector": "bodega, restaurante, tienda… en una o dos palabras",
   "ubicacion": "zona o DO, o null",
   "resumen": "qué es y qué la hace distinta, máximo 40 palabras",
   "tono": "cómo debería sonar su contenido, máximo 20 palabras",
   "publicos": ["a quién habla: p. ej. restaurantes, distribuidores, enoturistas, consumidor final"],
-  "productos": ["vinos, servicios o experiencias concretas, máximo 6"],
+  "productos": ["productos, servicios o experiencias concretas, máximo 6"],
   "datos": ["hechos concretos y verificados útiles para contenido, máximo 8"],
   "temas": ["8 ideas de temas recurrentes para su contenido"],
   "fuentes": ["URLs consultadas"]
@@ -205,7 +206,7 @@ async function researchCompany(fuente, apiKey, { onStep } = {}) {
 }
 
 function describeFicha(ficha) {
-  return `Empresa: ${ficha.nombre}${ficha.ubicacion ? ` (${ficha.ubicacion})` : ''}
+  return `Empresa: ${ficha.nombre}${ficha.sector ? `, ${ficha.sector}` : ''}${ficha.ubicacion ? ` (${ficha.ubicacion})` : ''}
 Resumen: ${ficha.resumen || ''}
 Tono: ${ficha.tono || 'cercano y experto'}
 Públicos: ${ficha.publicos.join(', ') || 'hostelería y distribución'}
@@ -216,34 +217,52 @@ ${ficha.datos.length ? ficha.datos.map(d => `- ${d}`).join('\n') : '- (ninguno v
 
 // ── Step 2: plan the content ───────────────────────────────────────────────
 const FORMATS = {
-  carousel: { label: 'Carrusel',    min: 4, max: 10 },
-  post:     { label: 'Publicación', min: 1, max: 1 },
-  story:    { label: 'Story',       min: 1, max: 5 },
+  carousel: { label: 'Carrusel',    min: 4, max: 10, redes: ['instagram', 'linkedin'] },
+  post:     { label: 'Publicación', min: 1, max: 1,  redes: ['instagram', 'linkedin'] },
+  story:    { label: 'Story',       min: 1, max: 5,  redes: ['instagram'] },
+  reel:     { label: 'Reel',        min: 3, max: 6,  redes: ['instagram', 'tiktok'] },
 };
 
-const PLANNER_SYSTEM = `Eres el estratega de contenido de VineReach. Planificas el contenido en redes de una empresa del vino a partir de su ficha.
+const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 
-Formatos:
-- carousel: carrusel de 4 a 10 slides para explicar algo con calma (LinkedIn o Instagram).
-- post: publicación de una sola imagen con un mensaje potente; el caption lleva el desarrollo (LinkedIn o Instagram).
-- story: secuencia de 1 a 5 pantallas verticales para Instagram, muy breve, con una interacción (encuesta, pregunta, cuenta atrás).
+function isoDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+const PLANNER_SYSTEM = `Eres el estratega de contenido de VineReach. Planificas el calendario de contenido en redes de una marca a partir de su ficha.
+
+Formatos y redes:
+- carousel: carrusel de 4 a 10 slides para explicar algo con calma (instagram o linkedin).
+- post: publicación de una sola imagen con un mensaje potente; el caption lleva el desarrollo (instagram o linkedin).
+- story: secuencia de 1 a 5 pantallas verticales, muy breve, con una interacción (encuesta, pregunta, cuenta atrás) (instagram).
+- reel: vídeo vertical corto de 3 a 6 escenas; la primera escena es el gancho de los 3 primeros segundos (instagram o tiktok).
 
 Reglas:
-- Mezcla formatos y objetivos (atraer clientes, demostrar, conectar, vender). No repitas temas ya publicados.
-- Cada pieza tiene una estructura: un punto por slide o pantalla, en orden. El carrusel empieza con un gancho y termina con una llamada a la acción.
+- Si hay un objetivo de campaña, todo el calendario trabaja para él, con un arco: despertar interés, demostrar, empujar a la acción cerca de la fecha clave.
+- Usa solo las redes activas. Mezcla formatos. No repites temas ya creados.
+- Reparte las piezas por el periodo indicado, sin dos piezas a la misma hora el mismo día, y elige la mejor hora para el público y la red de cada pieza (p. ej. LinkedIn en horario laboral entre semana; Instagram y TikTok a mediodía o por la tarde-noche; hostelería fuera de las horas de servicio). Es una hora sugerida, no un dato medido.
+- Cada pieza tiene una estructura: un punto por slide, pantalla o escena, en orden.
 - Respeta lo que el usuario pida (número de piezas, formato, red, idea).
 
 Responde SOLO con un objeto JSON, sin markdown:
-{"piezas": [{"formato": "carousel|post|story", "red": "instagram|linkedin", "tema": "título interno, máximo 12 palabras", "objetivo": "qué busca la pieza, máximo 15 palabras", "angulo": "el enfoque en una frase", "estructura": ["propósito de cada slide o pantalla"]}]}`;
+{"piezas": [{"formato": "carousel|post|story|reel", "red": "instagram|linkedin|tiktok", "fecha": "AAAA-MM-DD", "hora": "HH:MM", "motivo_hora": "por qué esa hora, máximo 12 palabras", "tema": "título interno, máximo 12 palabras", "objetivo": "qué busca la pieza, máximo 15 palabras", "angulo": "el enfoque en una frase", "estructura": ["propósito de cada slide, pantalla o escena"]}]}`;
 
 /**
  * Plans content pieces for a company.
- * request: { piezas, formato?, red?, idea?, redes[] }
+ * request: { piezas, dias, campana?, formato?, red?, idea?, redes[] }
  */
 async function planContent(ficha, request, recentTopics, apiKey) {
+  const start = new Date();
+  start.setDate(start.getDate() + 1);
+  const dias = request.dias || 7;
+  const end = new Date(start);
+  end.setDate(end.getDate() + dias - 1);
   const lines = [
     describeFicha(ficha),
     '',
+    `Hoy es ${WEEKDAYS[new Date().getDay()]} ${isoDate(new Date())}.`,
+    `Periodo del calendario: del ${WEEKDAYS[start.getDay()]} ${isoDate(start)} al ${WEEKDAYS[end.getDay()]} ${isoDate(end)}.`,
+    request.campana && `Objetivo de la campaña: ${request.campana}`,
     `Redes activas: ${(request.redes || ['instagram', 'linkedin']).join(', ')}`,
     `Número de piezas: ${request.piezas}`,
     request.formato && `Formato pedido: ${request.formato}`,
@@ -268,14 +287,16 @@ async function planContent(ficha, request, recentTopics, apiKey) {
   if (!plan || !Array.isArray(plan.piezas) || !plan.piezas.length) {
     throw new Error('El agente no devolvió un plan válido. Vuelve a intentarlo.');
   }
-  return plan.piezas.slice(0, request.piezas).map(p => normalizePlanItem(p, request));
+  return plan.piezas.slice(0, request.piezas).map(p => normalizePlanItem(p, request, start, end));
 }
 
-function normalizePlanItem(p, request) {
+function normalizePlanItem(p, request, start, end) {
   const formato = FORMATS[request.formato || p.formato] ? (request.formato || p.formato) : 'carousel';
   let red = request.red || p.red;
-  if (formato === 'story') red = 'instagram';
-  if (red !== 'instagram' && red !== 'linkedin') red = 'instagram';
+  if (!FORMATS[formato].redes.includes(red)) red = FORMATS[formato].redes[0];
+  let fecha = /^\d{4}-\d{2}-\d{2}$/.test(p.fecha || '') ? p.fecha : null;
+  if (fecha && (fecha < isoDate(start) || fecha > isoDate(end))) fecha = null;
+  const hora = /^\d{1,2}:\d{2}$/.test(p.hora || '') ? p.hora.padStart(5, '0') : null;
   const { min, max } = FORMATS[formato];
   let estructura = Array.isArray(p.estructura) ? p.estructura.map(String) : [];
   if (estructura.length > max) estructura = [...estructura.slice(0, max - 1), estructura[estructura.length - 1]];
@@ -283,6 +304,10 @@ function normalizePlanItem(p, request) {
   return {
     formato,
     red,
+    fecha:    fecha || isoDate(start),
+    hora:     hora || '13:00',
+    motivoHora: String(p.motivo_hora || ''),
+    campana:  request.campana || '',
     tema:     String(p.tema || 'Sin título'),
     objetivo: String(p.objetivo || ''),
     angulo:   String(p.angulo || ''),
@@ -291,7 +316,7 @@ function normalizePlanItem(p, request) {
 }
 
 // ── Step 3: write a piece ──────────────────────────────────────────────────
-const WRITER_SYSTEM = `Eres un copywriter especializado en el sector del vino en España. Escribes el contenido en redes de bodegas y empresas del vino.
+const WRITER_SYSTEM = `Eres un copywriter de redes sociales en España, especializado en el sector del vino y la hostelería. Escribes el contenido de bodegas, restaurantes, tiendas y otras marcas.
 
 Estilo:
 - Español de España, frases cortas, concretas y con imágenes reales (la carta de vinos, el servicio del sábado, la vendimia, una cata, la barrica).
@@ -302,7 +327,7 @@ Formato de respuesta, obligatorio:
 - Responde SOLO con JSON Lines: un objeto JSON completo por línea, sin texto adicional, sin markdown y sin bloques de código.
 - Una línea por slide o pantalla, exactamente tantas como tenga la estructura, y después 1 línea final con el caption.
 - Cada slide: {"theme": "...", "tag": "...", "headline": "...", "body": "..." o null, "bullets": ["...", "..."] o null, "cta": "..." o null, "sticker": "..." o null, "visual": "..."}
-- La línea final: {"caption": "..."} (usa \\n para los saltos de línea).
+- La línea final: {"caption": "...", "hashtags": ["#..."]} (usa \\n para los saltos de línea; los hashtags van solo en su lista, no dentro del caption).
 
 Reglas de cada slide:
 - theme: uno de hook, problem, solution, feature, proof, cta.
@@ -316,11 +341,13 @@ Reglas de cada slide:
 Según el formato:
 - carousel: headline máximo 16 palabras, body máximo 35, bullets 2 o 3 de máximo 12 palabras. Primer slide hook, último cta.
 - post: un único slide con un headline potente de máximo 14 palabras y body corto o null. El caption desarrolla el mensaje.
-- story: headline máximo 10 palabras, body máximo 15 o null, sin bullets. Al menos una pantalla con sticker. El caption es una nota breve para quien publica (qué música o sticker añadir), no un texto para el público.
+- story: headline máximo 10 palabras, body máximo 15 o null, sin bullets. Al menos una pantalla con sticker. El caption es una nota breve para quien publica (qué música o sticker añadir), no un texto para el público; hashtags vacío.
+- reel: cada línea es una escena. tag = tiempo (p. ej. "0–3 s"), headline = texto en pantalla (máximo 8 palabras), body = qué se dice en voz o qué pasa (máximo 25 palabras), visual = el plano que hay que grabar, sin bullets. La primera escena es el gancho: tiene que frenar el scroll en 3 segundos. La última incluye cta.
 
 Captions:
-- Instagram: máximo 60 palabras, cercano, invita a comentar o guardar, 5 a 8 hashtags del sector en español.
-- LinkedIn: 80 a 150 palabras, profesional pero humano, primera línea gancho, pregunta final y 4 a 6 hashtags.`;
+- Instagram: máximo 60 palabras, cercano, invita a comentar o guardar; 5 a 8 hashtags.
+- TikTok: máximo 30 palabras, directo y con humor si encaja con el tono; 3 a 5 hashtags.
+- LinkedIn: 80 a 150 palabras, profesional pero humano, primera línea gancho, pregunta final; 3 a 5 hashtags.`;
 
 /**
  * Writes one piece from its plan, calling onSlide(slide) as each slide arrives.
@@ -333,12 +360,13 @@ async function writePiece(ficha, item, apiKey, { onSlide, revision } = {}) {
     '',
     `Formato: ${item.formato}`,
     `Red: ${item.red}`,
+    item.campana && `Campaña: ${item.campana}`,
     `Tema: ${item.tema}`,
     `Objetivo: ${item.objetivo}`,
     `Enfoque: ${item.angulo}`,
-    `Estructura (${item.estructura.length} ${item.formato === 'story' ? 'pantallas' : 'slides'}, uno por línea):`,
+    `Estructura (${item.estructura.length} ${{ story: 'pantallas', reel: 'escenas' }[item.formato] || 'slides'}, uno por línea):`,
     ...item.estructura.map((e, i) => `${i + 1}. ${e}`),
-  ];
+  ].filter(Boolean);
   if (revision) {
     prompt.push('', 'Versión anterior:', revision.anterior, '', `Cambios que pide el cliente: ${revision.instrucciones}`,
       'Reescribe la pieza aplicando esos cambios y mantén lo que no se pide cambiar.');
@@ -353,6 +381,7 @@ async function writePiece(ficha, item, apiKey, { onSlide, revision } = {}) {
 
   const slides = [];
   let caption  = '';
+  let hashtags = [];
   let pending  = '';     // model text not yet split into complete lines
   let stopReason = null;
 
@@ -361,6 +390,9 @@ async function writePiece(ficha, item, apiKey, { onSlide, revision } = {}) {
     if (!obj) return;
     if (typeof obj.caption === 'string') {
       caption = obj.caption;
+      if (Array.isArray(obj.hashtags)) {
+        hashtags = obj.hashtags.map(h => '#' + String(h).replace(/^#+/, '').replace(/\s+/g, '')).filter(h => h.length > 1).slice(0, 10);
+      }
     } else if (obj.headline) {
       const slide = sanitizeSlide(obj);
       slides.push(slide);
@@ -391,7 +423,7 @@ async function writePiece(ficha, item, apiKey, { onSlide, revision } = {}) {
   slides.forEach((s, i) => {          // the CTA button only belongs on the last slide
     if (i < slides.length - 1) s.cta = null;
   });
-  return { slides, caption };
+  return { slides, caption, hashtags };
 }
 
 // Plain-text version of a piece, used as context when revising it.
@@ -402,7 +434,7 @@ function pieceToText(piece) {
     s.bullets ? s.bullets.map(b => `   • ${stripTags(b)}`).join('\n') : '',
     s.sticker ? `   Sticker: ${stripTags(s.sticker)}` : '',
     s.cta ? `   Botón: ${stripTags(s.cta)}` : '',
-  ].filter(Boolean).join('\n')).join('\n') + `\nCaption: ${piece.caption || ''}`;
+  ].filter(Boolean).join('\n')).join('\n') + `\nCaption: ${piece.caption || ''}\nHashtags: ${(piece.hashtags || []).join(' ')}`;
 }
 
 function stripTags(html) {
