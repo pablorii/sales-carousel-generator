@@ -450,10 +450,11 @@ function mountCarousel(container, piece, ficha) {
     return;
   }
   let current = Math.min(container._current || 0, slides.length - 1);
-  container.innerHTML = `
-<div class="carousel-container fmt-${piece.formato}">
+  const media = `<div class="carousel-container fmt-${piece.formato}">
   <div class="carousel-track">${slides.map((s, i) => buildSlideHTML(s, i, slides.length, pal)).join('')}</div>
-</div>
+</div>`;
+  container.innerHTML = `
+${ficha ? socialFrame(piece, ficha, media) : media}
 ${slides.length > 1 ? `<nav class="carousel-nav">
   <button class="nav-btn prev" aria-label="Anterior">&#8592;</button>
   <div class="dots">${slides.map((_, i) => `<div class="dot" data-i="${i}"></div>`).join('')}</div>
@@ -504,7 +505,8 @@ function applySlidePhotos(container, pal) {
 }
 
 function buildSlideHTML(s, index, total, pal) {
-  const tag      = s.tag      ? `<div class="slide-tag">${s.tag}</div>` : '';
+  const layout = slideLayout(s, index, total);
+  const tag      = s.tag ? `<div class="slide-tag">${s.tag}</div>` : '';
   const headline = s.headline ? `<h2 class="slide-headline">${s.headline}</h2>` : '';
   let content    = '';
   if (Array.isArray(s.bullets) && s.bullets.length) {
@@ -514,13 +516,73 @@ function buildSlideHTML(s, index, total, pal) {
   }
   const sticker = s.sticker ? `<div class="slide-sticker">${s.sticker}</div>` : '';
   const cta     = s.cta     ? `<div class="slide-cta-btn">${s.cta}</div>` : '';
-  const brandMark = pal && pal.name ? `<div class="slide-brand">${pal.logo ? `<img src="${esc(pal.logo)}" alt="" onerror="this.remove()">` : ''}${esc(pal.name)}</div>` : '';
-  const counter = total > 1 ? `<div class="slide-counter">${index + 1} / ${total}</div>` : '';
+  const brandMark = pal && pal.name ? `<div class="slide-brand">${pal.logo ? `<img src="${esc(pal.logo)}" alt="" onerror="this.remove()">` : ''}<span>${esc(pal.name)}</span></div>` : '';
+  const counter = total > 1 ? `<div class="slide-counter">${index + 1}/${total}</div>` : '';
+  let inner;
+  if (layout === 'producto') {
+    inner = `<div class="slide-photo"></div><div class="slide-panel">${tag}${headline}${content}${cta}</div>`;
+  } else if (layout === 'cita') {
+    inner = `<div class="slide-quote-mark">“</div>${headline}${s.body ? `<p class="slide-body slide-attrib">— ${s.body}</p>` : content}${cta}`;
+  } else if (layout === 'foto') {
+    inner = `<div class="slide-text">${headline}</div>`;
+  } else {
+    inner = `<div class="slide-text">${['texto', 'dato'].includes(layout) ? tag : ''}${headline}${content}${sticker}${cta}</div>`;
+  }
   // The photo is applied once it loads (applySlidePhotos); until then, or if
   // the brand's site doesn't serve it, the slide keeps the brand colours.
   const style = pal ? ` style="${slideStyleVars(pal, s.theme)}"` : '';
   const photo = s.foto ? ` data-photo="${esc(s.foto)}"` : '';
-  return `<div class="slide" data-theme="${s.theme || 'default'}"${photo}${style}>${tag}${headline}${content}${sticker}${cta}${brandMark}${counter}</div>`;
+  return `<div class="slide L-${layout}" data-theme="${s.theme || 'default'}" data-layout="${layout}"${photo}${style}>${brandMark}${inner}${counter}</div>`;
+}
+
+// Instagram / LinkedIn / TikTok handle for the preview frame.
+function socialHandle(ficha) {
+  const ig = (ficha.redes_sociales || []).find(u => /instagram\.com\//.test(u));
+  if (ig) { const m = ig.match(/instagram\.com\/([^/?#]+)/); if (m) return m[1]; }
+  return slugify(ficha.nombre || 'marca').replace(/-/g, '');
+}
+
+// A function declaration, so it exists when init() renders the first cards.
+function icons() { return {
+  heart: '<svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8.2 3.4 5 6.6 5c2 0 3.4 1.1 4.4 2.5C12 6.1 13.4 5 15.4 5c3.2 0 5.6 3.2 4.1 6.7C19.5 16.4 12 21 12 21z"/></svg>',
+  comment: '<svg viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L3 21l1.6-5.2A8.5 8.5 0 1 1 21 12z"/></svg>',
+  send: '<svg viewBox="0 0 24 24"><path d="M22 3 9.5 13.5M22 3l-7 18-4-8-8-4z"/></svg>',
+  save: '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>',
+  music: '<svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zm11-2a3 3 0 1 1-3-3 3 3 0 0 1 3 3z"/></svg>',
+}; }
+
+// Wraps the slides in a mock of the post as it would look on the network.
+function socialFrame(piece, ficha, media) {
+  const handle = esc(socialHandle(ficha));
+  const name = esc(ficha.nombre || '');
+  const logo = brandLogoUrl(ficha);
+  const avatar = `<span class="sf-avatar">${logo ? `<img src="${esc(logo)}" alt="" onerror="this.remove()">` : ''}<b>${name.charAt(0)}</b></span>`;
+  const caption = esc(piece.caption || '');
+  const short = caption.length > 140 ? caption.slice(0, 140).replace(/\s+\S*$/, '') + '… <span class="sf-more">más</span>' : caption;
+  const tags = (piece.hashtags || []).map(h => `<span class="sf-tag">${esc(h)}</span>`).join(' ');
+  if (piece.red === 'linkedin') {
+    return `<div class="sf sf-linkedin">
+  <div class="sf-head">${avatar}<div><b>${name}</b><small>${esc(ficha.sector || 'Empresa')} · ${esc(formatDay(piece.fecha || isoDate(new Date())))}</small></div></div>
+  <p class="sf-caption">${short.replace(/\n/g, '<br>')}${tags ? `<br>${tags}` : ''}</p>
+  ${media}
+  <div class="sf-bar"><span>Recomendar</span><span>Comentar</span><span>Compartir</span><span>Enviar</span></div>
+</div>`;
+  }
+  if (piece.formato === 'story') {
+    return `<div class="sf sf-story"><div class="sf-overlay">${avatar}<b>${handle}</b></div>${media}</div>`;
+  }
+  if (piece.formato === 'reel') {
+    return `<div class="sf sf-reel sf-${piece.red}">${media}
+  <div class="sf-side">${icons().heart}${icons().comment}${icons().send}</div>
+  <div class="sf-reel-foot">${avatar}<b>${handle}</b><p>${esc((piece.caption || '').slice(0, 80))}</p><small>${icons().music} Audio original · ${name}</small></div>
+</div>`;
+  }
+  return `<div class="sf sf-instagram">
+  <div class="sf-head">${avatar}<div><b>${handle}</b><small>${esc(ficha.ubicacion || '')}</small></div></div>
+  ${media}
+  <div class="sf-actions">${icons().heart}${icons().comment}${icons().send}<span class="sf-spacer"></span>${icons().save}</div>
+  <p class="sf-caption"><b>${handle}</b> ${short.replace(/\n/g, ' ')}${tags ? `<br>${tags}` : ''}</p>
+</div>`;
 }
 
 // ── Agent tasks ────────────────────────────────────────────────────────────

@@ -511,7 +511,7 @@ Estilo:
 Formato de respuesta, obligatorio:
 - Responde SOLO con JSON Lines: un objeto JSON completo por línea, sin texto adicional, sin markdown y sin bloques de código.
 - Una línea por slide o pantalla, exactamente tantas como tenga la estructura, y después 1 línea final con el caption.
-- Cada slide: {"theme": "...", "tag": "...", "headline": "...", "body": "..." o null, "bullets": ["...", "..."] o null, "cta": "..." o null, "sticker": "..." o null, "foto": número o null, "visual": "..."}
+- Cada slide: {"theme": "...", "tag": "...", "headline": "...", "body": "..." o null, "bullets": ["...", "..."] o null, "cta": "..." o null, "sticker": "..." o null, "layout": "...", "foto": número o null, "visual": "..."}
 - La línea final: {"caption": "...", "hashtags": ["#..."]} (usa \\n para los saltos de línea; los hashtags van solo en su lista, no dentro del caption).
 
 Reglas de cada slide:
@@ -521,6 +521,14 @@ Reglas de cada slide:
 - body y bullets son excluyentes: uno de los dos es null.
 - cta: solo en el último slide, máximo 5 palabras (texto del botón).
 - sticker: solo en stories, la interacción de esa pantalla (p. ej. "Encuesta: ¿Tinto o blanco con el cordero? · Tinto / Blanco"), o null.
+- layout: el diseño del slide, como lo haría un diseñador de la marca:
+  · portada: foto a sangre y titular grande abajo. Para el gancho y el cierre.
+  · foto: manda la foto; solo una línea corta (máximo 8 palabras), body y bullets null.
+  · producto: foto arriba y panel con el nombre, el precio o la oferta, y 2 o 3 bullets.
+  · dato: una cifra real de la ficha como titular (por ejemplo «254.000») y una frase que la explica.
+  · cita: una frase real de la ficha (de la marca, de un cliente o de la prensa) como titular y su autor en body. Nunca inventes una cita.
+  · texto: solo texto, para explicar algo que no tiene foto.
+  Varía los diseños dentro de la pieza. Si hay fotos, la mayoría de slides llevan foto y como mucho 2 son «texto».
 - foto: si te doy fotos reales de la empresa, el número de la que mejor encaje con ese slide (puedes repetir alguna, pero varía); si ninguna encaja o no hay fotos, null. Con foto, el texto va encima: sé aún más breve.
 - visual: una frase describiendo la imagen o composición para un diseñador.
 
@@ -767,6 +775,7 @@ function sanitizeSlide(raw) {
     sticker:  raw.sticker ? esc(String(raw.sticker)) : null,
     visual:   typeof raw.visual === 'string' ? raw.visual : '',
     foto:     validPhotoUrl(raw.foto) ? raw.foto : null,
+    layout:   ['portada', 'foto', 'producto', 'dato', 'cita', 'texto'].includes(raw.layout) ? raw.layout : null,
   };
 }
 

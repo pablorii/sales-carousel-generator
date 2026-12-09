@@ -9,6 +9,18 @@ const STORY_H  = 1920;   // 9:16, stories
 const FONT_STACK = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 const ACCENT = '#a89af7';
 
+// ── Slide layouts: the agent picks one per slide; old slides get one here ──
+const LAYOUTS = ['portada', 'foto', 'producto', 'dato', 'cita', 'texto'];
+function slideLayout(slide, index, total) {
+  if (LAYOUTS.includes(slide.layout)) return slide.layout;
+  const plain = String(slide.headline || '').replace(/<[^>]+>/g, '');
+  const list = Array.isArray(slide.bullets) && slide.bullets.length;
+  if (/^[+\d][\d.,%€ ]*\S*/.test(plain) && plain.length < 36 && !list) return 'dato';
+  if (slide.foto && list) return 'producto';
+  if (slide.foto) return 'portada';
+  return 'texto';
+}
+
 // ── Brand palette: each company's slides use its own colours and lettering ──
 const DEFAULT_BRAND = { colores: ['#2d1654', '#0e2e20', '#a89af7'], letra: 'moderna' };
 const BRAND_FONTS = {
@@ -203,6 +215,10 @@ function renderSlideCanvas(slide, index, total, brand, formato, pal = brandPalet
   const padX = 110;
   const maxW = EXPORT_W - padX * 2;
 
+  const layout = slideLayout(slide, index, total);
+  const split = layout === 'producto' && photo;     // photo on top, panel below
+  const panelTop = split ? Math.round(EXPORT_H * 0.56) : 0;
+
   // Background
   const grad = ctx.createLinearGradient(0, 0, EXPORT_W, EXPORT_H);
   grad.addColorStop(0, T.bg1);
@@ -211,35 +227,45 @@ function renderSlideCanvas(slide, index, total, brand, formato, pal = brandPalet
   ctx.fillRect(0, 0, EXPORT_W, EXPORT_H);
 
   if (photo) {
-    // Cover the canvas with the photo, then shade it so the text reads.
-    const H = canvas.height;
+    const H = split ? panelTop : canvas.height;
     const scale = Math.max(EXPORT_W / photo.naturalWidth, H / photo.naturalHeight);
     const w = photo.naturalWidth * scale, h = photo.naturalHeight * scale;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, EXPORT_W, H); ctx.clip();
     ctx.drawImage(photo, (EXPORT_W - w) / 2, (H - h) / 2, w, h);
-    const shade = ctx.createLinearGradient(0, 0, 0, H);
-    shade.addColorStop(0, rgba(T.shade, 0.25));
-    shade.addColorStop(0.45, rgba(T.shade, 0.6));
-    shade.addColorStop(1, rgba(T.shade, 0.95));
-    ctx.fillStyle = shade;
-    ctx.fillRect(0, 0, EXPORT_W, H);
-  } else {
-    ctx.fillStyle = rgba(T.ink, 0.04);
-    ctx.beginPath();
-    ctx.arc(EXPORT_W - 60, 60, 380, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.restore();
+    if (split) {
+      ctx.fillStyle = T.shade;
+      ctx.fillRect(0, panelTop, EXPORT_W, EXPORT_H - panelTop);
+    } else {
+      // Shade only the lower part, so the photo stays clean on top.
+      const shade = ctx.createLinearGradient(0, 0, 0, H);
+      shade.addColorStop(0, rgba(T.shade, 0.15));
+      shade.addColorStop(0.4, rgba(T.shade, 0.15));
+      shade.addColorStop(0.75, rgba(T.shade, 0.75));
+      shade.addColorStop(1, rgba(T.shade, 0.95));
+      ctx.fillStyle = shade;
+      ctx.fillRect(0, 0, EXPORT_W, H);
+    }
   }
 
   ctx.textBaseline = 'top';
 
+  if (layout === 'cita') {
+    ctx.font = `800 260px ${HFONT}`;
+    ctx.fillStyle = T.accent;
+    ctx.fillText('“', padX - 10, 120);
+  }
+
   // Headline: shrink until it fits in 6 lines
-  let hSize = 86;
+  let hSize = layout === 'dato' ? 150 : layout === 'foto' ? 64 : 86;
   let hLines;
   const hWords = richWords(slide.headline);
   do {
     ctx.font = `800 ${hSize}px ${HFONT}`;
     hLines = wrapWords(ctx, hWords, maxW);
     hSize -= 4;
-  } while (hLines.length > 6 && hSize > 56);
+  } while (hLines.length > (layout === 'dato' ? 3 : 6) && hSize > 56);
   hSize += 4;
   const hLineH = Math.round(hSize * 1.18);
 
@@ -249,13 +275,16 @@ function renderSlideCanvas(slide, index, total, brand, formato, pal = brandPalet
   ctx.font = `400 ${bSize}px ${FONT_STACK}`;
   let bodyLines = [];
   let bulletBlocks = [];
-  if (Array.isArray(slide.bullets) && slide.bullets.length) {
+  if (layout === 'foto') {
+    // A photo slide carries only its line of text.
+  } else if (Array.isArray(slide.bullets) && slide.bullets.length) {
     bulletBlocks = slide.bullets.map(b => wrapWords(ctx, richWords(b), maxW - 56));
   } else if (slide.body) {
     bodyLines = wrapWords(ctx, richWords(slide.body), maxW);
   }
 
-  const tagH    = slide.tag ? 70 : 0;
+  const showTag = slide.tag && ['texto', 'dato', 'producto'].includes(layout);
+  const tagH    = showTag ? 70 : 0;
   const headH   = hLines.length * hLineH;
   const bodyH   = bodyLines.length * bLineH
                 + bulletBlocks.reduce((sum, b) => sum + b.length * bLineH + 24, 0);
@@ -263,20 +292,21 @@ function renderSlideCanvas(slide, index, total, brand, formato, pal = brandPalet
   const gap     = bodyH ? 44 : 0;
   const contentH = tagH + headH + gap + bodyH + ctaH;
   // With a photo the text sits low, so the picture shows above it.
-  let y = photo ? Math.max(140, EXPORT_H - 200 - contentH) : Math.max(140, (EXPORT_H - contentH) / 2 - 30);
+  let y;
+  if (split) y = panelTop + 70;
+  else if (photo || layout === 'portada' || layout === 'foto') y = Math.max(140, EXPORT_H - 200 - contentH);
+  else y = Math.max(layout === 'cita' ? 400 : 140, (EXPORT_H - contentH) / 2 - 30);
 
-  if (slide.tag) {
-    ctx.font = `700 28px ${FONT_STACK}`;
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '5px';
-    ctx.fillStyle = T.faint;
-    ctx.fillText(decodeEntities(slide.tag).toUpperCase(), padX, y);
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+  if (showTag) {
+    ctx.font = `600 32px ${FONT_STACK}`;
+    ctx.fillStyle = T.accent;
+    ctx.fillText(decodeEntities(slide.tag), padX, y);
     y += tagH;
   }
 
   ctx.font = `800 ${hSize}px ${HFONT}`;
   for (const line of hLines) {
-    drawRichLine(ctx, line, padX, y, T.ink, T.accent);
+    drawRichLine(ctx, line, padX, y, layout === 'dato' ? T.accent : T.ink, T.accent);
     y += hLineH;
   }
   y += gap;
