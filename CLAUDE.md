@@ -14,7 +14,7 @@ python -m http.server 8080
 
 The agent runs on one of two engines, chosen in the sidebar and called directly from the browser with the user's own key:
 
-- **Gemini (default, free tier of Google AI Studio)** — `gemini-3.8-flash` writes; `gemini-2.5-flash-lite` with `google_search` + `url_context` does the web steps (its free tier includes 500 grounded requests/day). Key in `localStorage` `scg_gemini_key`. If the model rejects `url_context`, the call is retried with search only.
+- **Gemini (default, free tier of Google AI Studio)** — `gemini-3.8-flash` writes; the web steps use `url_context` only (the free tier has no Google Search grounding), trying `gemini-3.5-flash-lite` and then `gemini-3.8-flash` when a model is not available. Research reads the official site the model identifies from the name. Prospects come from OpenStreetMap (Nominatim + Overpass, free, CORS) and the agent picks among them. Key in `localStorage` `scg_gemini_key`.
 - **Claude (paid)** — `claude-opus-5-5` with server-side `web_fetch` / `web_search`. Needs the header `anthropic-dangerous-direct-browser-access: true`. Key in `scg_api_key`.
 
 Without a key the agent buttons are disabled. There are no fictional companies: every company is a real one, researched from its name (old demo companies are removed on load).
