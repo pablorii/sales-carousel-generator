@@ -496,6 +496,7 @@ function applySlidePhotos(container, pal) {
   container.querySelectorAll('.slide[data-photo]').forEach(el => {
     const url = el.dataset.photo;
     const img = new Image();
+    img.referrerPolicy = 'no-referrer';
     img.onload = () => {
       el.setAttribute('style', slideStyleVars(pal, el.dataset.theme, url));
       el.classList.add('has-photo');

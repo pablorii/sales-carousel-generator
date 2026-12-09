@@ -123,6 +123,7 @@ function loadPhoto(url) {
   return new Promise(resolve => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
     img.onload = () => resolve(img);
     img.onerror = () => resolve(null);
     setTimeout(() => resolve(null), 8000);
@@ -136,6 +137,7 @@ function loadLogo(url) {
   return new Promise(resolve => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
     img.onload = () => resolve(img.naturalWidth > 16 ? img : null);
     img.onerror = () => resolve(null);
     setTimeout(() => resolve(null), 4000);
