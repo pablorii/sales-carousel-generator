@@ -11,7 +11,7 @@
     <header>
       <h1>Sales Carousel Generator</h1>
       <p class="subtitle-demo">Demo interactiva - Fase 1 de VineReach: Sistema de ventas AI para bodegas</p>
-      <p>Completa los datos de tu producto — genera 8 slides listos para LinkedIn.</p>
+      <p>Dale la web de una bodega. Un agente la investiga, decide el enfoque y escribe el carrusel.</p>
     </header>
 
     <main>
@@ -19,37 +19,61 @@
       <section class="panel" id="input-panel">
 
         <div class="field">
-          <label for="tema">Tema del carrusel</label>
-          <input type="text" id="tema" placeholder="Ej: Cómo cerrar deals en 50% menos tiempo" />
+          <label for="fuente">Bodega o vino</label>
+          <textarea id="fuente" rows="3" placeholder="Pega la web de la bodega (https://…) o descríbela en una frase: «Bodega familiar en Ribera del Duero, tintos de crianza, vende a restaurantes de Madrid»"></textarea>
+          <button type="button" id="load-example-btn" class="link-btn">Usar un ejemplo</button>
         </div>
 
         <div class="field">
-          <label for="perfil">Perfil del vendedor</label>
-          <select id="perfil">
-            <option value="SDR">SDR</option>
-            <option value="AE">AE (Account Executive)</option>
-            <option value="VP Sales">VP Sales</option>
-          </select>
+          <span class="label">Dónde se publica</span>
+          <div class="segmented" role="radiogroup" aria-label="Red social">
+            <label><input type="radio" name="plataforma" value="linkedin" checked /><span>LinkedIn</span></label>
+            <label><input type="radio" name="plataforma" value="instagram" /><span>Instagram</span></label>
+          </div>
         </div>
 
-        <div class="field">
-          <label for="producto">Nombre del producto</label>
-          <input type="text" id="producto" placeholder="Ej: VineReach" />
+        <details class="advanced">
+          <summary>Ajustes avanzados <span class="muted">(opcional, el agente los decide si los dejas vacíos)</span></summary>
+
+          <div class="field">
+            <label for="num-slides">Número de slides</label>
+            <select id="num-slides">
+              <option value="">Automático</option>
+              <option value="5">5</option>
+              <option value="7">7</option>
+              <option value="10">10</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="tema">Tema</label>
+            <input type="text" id="tema" placeholder="Ej: Por qué tu carta necesita un tinto de altura" />
+          </div>
+
+          <div class="field">
+            <label for="publico">Público objetivo</label>
+            <input type="text" id="publico" placeholder="Ej: Restaurantes de cocina de autor en Madrid" />
+          </div>
+
+          <div class="field">
+            <label>Beneficios a destacar</label>
+            <input type="text" id="b1" placeholder="Beneficio 1" />
+            <input type="text" id="b2" placeholder="Beneficio 2" class="mt-s" />
+            <input type="text" id="b3" placeholder="Beneficio 3" class="mt-s" />
+          </div>
+        </details>
+
+        <div class="field key-field">
+          <div class="key-header">
+            <label for="api-key">API key de Anthropic</label>
+            <span id="mode-badge" class="mode-badge" data-mode="demo">Modo demo</span>
+          </div>
+          <input type="password" id="api-key" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" />
+          <p id="mode-note" class="hint"></p>
+          <button type="button" id="forget-key-btn" class="link-btn hidden">Olvidar clave</button>
         </div>
 
-        <div class="field">
-          <label for="publico">Público objetivo</label>
-          <input type="text" id="publico" placeholder="Ej: Equipos de ventas B2B" />
-        </div>
-
-        <div class="field">
-          <label>3 Beneficios Clave</label>
-          <input type="text" id="b1" placeholder="Beneficio 1 — Ej: Cierra deals 50% más rápido" />
-          <input type="text" id="b2" placeholder="Beneficio 2 — Ej: Pipeline visible en tiempo real" class="mt-s" />
-          <input type="text" id="b3" placeholder="Beneficio 3 — Ej: Integra con tu CRM actual" class="mt-s" />
-        </div>
-
-        <button id="generate-btn" class="btn-primary" disabled>Generar Carrusel</button>
+        <button id="generate-btn" class="btn-primary" disabled>Crear carrusel</button>
         <p id="error-msg" class="error hidden"></p>
       </section>
 
@@ -58,15 +82,24 @@
         <div class="preview-header">
           <h2>Preview</h2>
           <div class="preview-actions hidden" id="preview-actions">
-            <button id="copy-text-btn" class="btn-secondary">Copiar todo</button>
-            <button id="download-btn" class="btn-secondary">Descargar HTML</button>
+            <button id="pdf-btn" class="btn-secondary">PDF para LinkedIn</button>
+            <button id="zip-btn" class="btn-secondary">Imágenes para Instagram</button>
+            <button id="copy-text-btn" class="btn-secondary">Copiar texto</button>
+            <button id="download-btn" class="btn-secondary">HTML</button>
           </div>
+        </div>
+
+        <p id="status-line" class="status-line hidden"></p>
+
+        <div id="agent-section" class="agent-section hidden">
+          <ol id="agent-steps" class="agent-steps"></ol>
+          <div id="brief-card" class="brief-card hidden"></div>
         </div>
 
         <div id="carousel-wrapper">
           <div class="placeholder">
             <div class="placeholder-icon">⟳</div>
-            <p>Completa el formulario y haz click en <strong>Generar Carrusel</strong></p>
+            <p>Pon la web de una bodega y haz click en <strong>Crear carrusel</strong></p>
           </div>
         </div>
 
@@ -79,7 +112,7 @@
 
         <div id="caption-section" class="info-section hidden">
           <div class="info-section-header">
-            <span class="section-label">Caption para LinkedIn</span>
+            <span class="section-label" id="caption-label">Caption</span>
             <button id="copy-caption-btn" class="btn-secondary btn-sm">Copiar</button>
           </div>
           <pre id="caption-text" class="caption-box"></pre>
@@ -88,6 +121,8 @@
     </main>
   </div>
 
+  <script src="ai.js"></script>
+  <script src="export.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

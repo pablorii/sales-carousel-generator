@@ -5,60 +5,267 @@ let lastGeneratedHTML = '';
 let slideVisuals = [];
 let allSlides    = [];
 let lastCaption  = '';
+let lastBrand    = '';
+let isGenerating = false;
+
+const API_KEY_STORAGE = 'scg_api_key';
+const EXAMPLE_FUENTE  = 'Bodega familiar en Ribera del Duero que elabora tintos de crianza y reserva con uva de viñedos viejos. Vende sobre todo a restaurantes de Madrid y Valladolid y quiere entrar en hoteles.';
 
 // ── DOM refs ───────────────────────────────────────────────────────────────
-const generateBtn       = document.getElementById('generate-btn');
-const errorMsg          = document.getElementById('error-msg');
-const carouselWrapper   = document.getElementById('carousel-wrapper');
-const previewActions    = document.getElementById('preview-actions');
-const copyTextBtn       = document.getElementById('copy-text-btn');
-const downloadBtn       = document.getElementById('download-btn');
-const visualDescSection = document.getElementById('visual-desc-section');
-const visualDescText    = document.getElementById('visual-desc-text');
-const captionSection    = document.getElementById('caption-section');
-const captionText       = document.getElementById('caption-text');
-const copyCaptionBtn    = document.getElementById('copy-caption-btn');
+const $ = (id) => document.getElementById(id);
+const generateBtn       = $('generate-btn');
+const errorMsg          = $('error-msg');
+const carouselWrapper   = $('carousel-wrapper');
+const previewActions    = $('preview-actions');
+const copyTextBtn       = $('copy-text-btn');
+const downloadBtn       = $('download-btn');
+const pdfBtn            = $('pdf-btn');
+const zipBtn            = $('zip-btn');
+const visualDescSection = $('visual-desc-section');
+const visualDescText    = $('visual-desc-text');
+const captionSection    = $('caption-section');
+const captionText       = $('caption-text');
+const captionLabel      = $('caption-label');
+const copyCaptionBtn    = $('copy-caption-btn');
+const fuenteInput       = $('fuente');
+const apiKeyInput       = $('api-key');
+const forgetKeyBtn      = $('forget-key-btn');
+const modeBadge         = $('mode-badge');
+const modeNote          = $('mode-note');
+const statusLine        = $('status-line');
+const agentSection      = $('agent-section');
+const agentSteps        = $('agent-steps');
+const briefCard         = $('brief-card');
 
 // ── Init ───────────────────────────────────────────────────────────────────
 (function init() {
-  const temaInput    = document.getElementById('tema');
-  const productoInput = document.getElementById('producto');
+  fuenteInput.addEventListener('input', checkReady);
 
-  function checkReady() {
-    generateBtn.disabled = !(temaInput.value.trim() && productoInput.value.trim());
-  }
+  apiKeyInput.value = localStorage.getItem(API_KEY_STORAGE) || '';
+  apiKeyInput.addEventListener('input', () => {
+    const key = apiKeyInput.value.trim();
+    if (key) localStorage.setItem(API_KEY_STORAGE, key);
+    else     localStorage.removeItem(API_KEY_STORAGE);
+    updateMode();
+  });
+  forgetKeyBtn.addEventListener('click', () => {
+    apiKeyInput.value = '';
+    localStorage.removeItem(API_KEY_STORAGE);
+    updateMode();
+  });
 
-  temaInput.addEventListener('input', checkReady);
-  productoInput.addEventListener('input', checkReady);
+  $('load-example-btn').addEventListener('click', () => {
+    fuenteInput.value = EXAMPLE_FUENTE;
+    checkReady();
+  });
 
   generateBtn.addEventListener('click', generate);
   copyTextBtn.addEventListener('click', copyAllText);
   downloadBtn.addEventListener('click', downloadHTML);
+  pdfBtn.addEventListener('click', downloadPDF);
+  zipBtn.addEventListener('click', downloadZip);
   copyCaptionBtn.addEventListener('click', copyCaption);
+
+  updateMode();
+  checkReady();
 })();
 
+function checkReady() {
+  generateBtn.disabled = isGenerating || !fuenteInput.value.trim();
+}
+
+function getApiKey() { return apiKeyInput.value.trim(); }
+
+function updateMode() {
+  const ai = !!getApiKey();
+  modeBadge.textContent = ai ? 'Agente IA activo' : 'Modo demo';
+  modeBadge.dataset.mode = ai ? 'ai' : 'demo';
+  modeNote.textContent = ai
+    ? 'El agente investigará la bodega y escribirá el carrusel con Claude. La clave se guarda solo en este navegador.'
+    : 'Sin clave verás una plantilla de ejemplo. Con tu API key de Anthropic, el agente investiga y escribe cada carrusel a medida.';
+  forgetKeyBtn.classList.toggle('hidden', !ai);
+}
+
+function readInput() {
+  return {
+    fuente:     fuenteInput.value.trim(),
+    plataforma: document.querySelector('input[name="plataforma"]:checked').value,
+    numSlides:  Number($('num-slides').value) || null,
+    tema:       $('tema').value.trim(),
+    publico:    $('publico').value.trim(),
+    b1:         $('b1').value.trim(),
+    b2:         $('b2').value.trim(),
+    b3:         $('b3').value.trim(),
+  };
+}
+
+// Best-effort brand name for the demo and the slide footer.
+function guessBrand(fuente) {
+  try {
+    const host = new URL(fuente.match(/https?:\/\/\S+/)?.[0] || '').hostname.replace(/^www\./, '');
+    const name = host.split('.')[0];
+    return name.charAt(0).toUpperCase() + name.slice(1);
+  } catch { /* not a URL */ }
+  const m = fuente.match(/\bBodegas?\s+[A-ZÁÉÍÓÚÑ][\wáéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][\wáéíóúñ]+)?/);
+  return m ? m[0] : 'VineReach';
+}
+
 // ── Generate ───────────────────────────────────────────────────────────────
-function generate() {
+async function generate() {
+  if (isGenerating) return;
   hideError();
 
-  const tema     = document.getElementById('tema').value.trim();
-  const perfil   = document.getElementById('perfil').value;
-  const producto = document.getElementById('producto').value.trim();
-  const publico  = document.getElementById('publico').value.trim();
-  const b1       = document.getElementById('b1').value.trim();
-  const b2       = document.getElementById('b2').value.trim();
-  const b3       = document.getElementById('b3').value.trim();
+  const input  = readInput();
+  if (!input.fuente) return showError('Pega la web de la bodega o descríbela en una frase.');
+  const apiKey = getApiKey();
 
-  if (!tema)     return showError('Ingresa el tema del carrusel.');
-  if (!producto) return showError('Ingresa el nombre del producto.');
+  // Demo mode: no key, so show the pre-written template, honestly labelled.
+  if (!apiKey) {
+    const demoInput = {
+      ...input,
+      tema:     input.tema || 'Cómo vender más vino a hostelería sin perder clientes por el camino',
+      producto: 'VineReach',
+      perfil:   'AE',
+    };
+    lastBrand = 'VineReach';
+    agentSection.classList.add('hidden');
+    allSlides   = buildSlides(demoInput);
+    lastCaption = buildCaption(demoInput);
+    renderCarousel(allSlides, lastCaption, input.plataforma);
+    setStatus('Plantilla de ejemplo, no escrita por la IA. Añade tu API key para que el agente cree un carrusel a medida.');
+    return;
+  }
 
-  const slides  = buildSlides({ tema, perfil, producto, publico, b1, b2, b3 });
-  const caption = buildCaption({ tema, perfil, producto, publico, b1, b2, b3 });
+  setGenerating(true);
+  resetAgentLog();
+  showPlaceholder('El agente está investigando la bodega…', true);
 
-  allSlides   = slides;
-  lastCaption = caption;
+  const streamed = [];
+  try {
+    // Step 1: research and plan
+    setStatus('Investigando…');
+    addStep(input.fuente.startsWith('http') ? 'Empiezo por la web que me has dado' : 'Analizo la descripción y busco la bodega', 'done');
+    const brief = await researchBrief(input, apiKey, {
+      onStep: (text) => addStep(text, 'done'),
+    });
+    lastBrand = brief.bodega || guessBrand(input.fuente);
+    addStep(`Plan listo: ${brief.estructura.length} slides`, 'done');
+    renderBrief(brief);
 
-  renderCarousel(slides, caption);
+    // Step 2: write, slide by slide
+    const writing = addStep('Escribiendo los slides…', 'active');
+    showPlaceholder('Pensando el gancho del primer slide…', true);
+    const result = await writeCarousel(brief, input.plataforma, apiKey, {
+      onSlide(slide) {
+        streamed.push(slide);
+        renderCarousel(streamed, '', input.plataforma);
+        goTo(streamed.length - 1);
+        writing.textContent = `Escribiendo los slides… ${streamed.length} de ${brief.estructura.length}`;
+      },
+    });
+    writing.textContent = `${result.slides.length} slides escritos`;
+    writing.dataset.state = 'done';
+    addStep(`Listo para publicar en ${input.plataforma === 'instagram' ? 'Instagram' : 'LinkedIn'}`, 'done');
+
+    allSlides   = result.slides;
+    lastCaption = result.caption;
+    renderCarousel(allSlides, lastCaption, input.plataforma);
+    goTo(0);
+    setStatus('');
+    previewActions.classList.remove('hidden');
+  } catch (err) {
+    console.error(err);
+    addStep('Algo ha fallado', 'error');
+    showError(err.message || 'No se pudo generar el carrusel.');
+    setStatus('');
+    if (!streamed.length) showPlaceholder('No se pudo crear el carrusel.', false);
+  } finally {
+    setGenerating(false);
+  }
+}
+
+function setGenerating(on) {
+  isGenerating = on;
+  generateBtn.classList.toggle('loading', on);
+  checkReady();
+}
+
+function setStatus(text) {
+  statusLine.textContent = text;
+  statusLine.classList.toggle('hidden', !text);
+}
+
+// ── Agent log and brief ────────────────────────────────────────────────────
+function resetAgentLog() {
+  agentSteps.innerHTML = '';
+  briefCard.innerHTML = '';
+  briefCard.classList.add('hidden');
+  agentSection.classList.remove('hidden');
+}
+
+function addStep(text, state) {
+  const li = document.createElement('li');
+  li.textContent = text;
+  li.dataset.state = state;
+  agentSteps.appendChild(li);
+  return li;
+}
+
+function renderBrief(brief) {
+  const list = (items) => items.map(i => `<li>${esc(i)}</li>`).join('');
+  const sources = brief.fuentes.map(url => {
+    const safe = /^https?:\/\//.test(url) ? esc(url) : '#';
+    return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(url))}</a>`;
+  }).join(' · ');
+
+  briefCard.innerHTML = `
+<div class="brief-title">Plan del agente</div>
+<p class="brief-lead"><strong>${esc(brief.bodega || '')}</strong>${brief.ubicacion ? ` · ${esc(brief.ubicacion)}` : ''}</p>
+<dl>
+  <dt>Tema</dt><dd>${esc(brief.tema)}</dd>
+  <dt>Para quién</dt><dd>${esc(brief.publico || '')}</dd>
+  <dt>Enfoque</dt><dd>${esc(brief.angulo || '')}</dd>
+  <dt>Por qué</dt><dd>${esc(brief.por_que || '')}</dd>
+  ${brief.beneficios.length ? `<dt>Beneficios</dt><dd><ul>${list(brief.beneficios)}</ul></dd>` : ''}
+  ${brief.datos.length ? `<dt>Datos encontrados</dt><dd><ul>${list(brief.datos)}</ul></dd>` : ''}
+  ${sources ? `<dt>Fuentes</dt><dd class="brief-sources">${sources}</dd>` : ''}
+</dl>`;
+  briefCard.classList.remove('hidden');
+}
+
+function showPlaceholder(text, busy) {
+  previewActions.classList.add('hidden');
+  visualDescSection.classList.add('hidden');
+  captionSection.classList.add('hidden');
+  carouselWrapper.innerHTML = `
+<div class="placeholder">
+  <div class="placeholder-icon${busy ? ' spinning' : ''}">⟳</div>
+  <p>${esc(text)}</p>
+</div>`;
+}
+
+// ── Social exports ─────────────────────────────────────────────────────────
+async function withBusyButton(btn, label, task) {
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try { await task(); }
+  catch (err) { console.error(err); showError('No se pudo exportar: ' + err.message); }
+  finally { btn.disabled = false; btn.textContent = original; }
+}
+
+function downloadPDF() {
+  if (!allSlides.length) return;
+  withBusyButton(pdfBtn, 'Creando PDF…', async () => {
+    saveBlob(await exportCarouselPDF(allSlides, lastBrand), `${slugify(lastBrand)}-linkedin.pdf`);
+  });
+}
+
+function downloadZip() {
+  if (!allSlides.length) return;
+  withBusyButton(zipBtn, 'Creando imágenes…', async () => {
+    saveBlob(await exportCarouselZip(allSlides, lastBrand), `${slugify(lastBrand)}-instagram.zip`);
+  });
 }
 
 // ── Slide Templates ────────────────────────────────────────────────────────
@@ -155,11 +362,21 @@ function buildSlides({ tema, perfil, producto, publico, b1, b2, b3 }) {
   ];
 }
 
-function buildCaption({ tema, perfil, producto, publico, b1, b2, b3 }) {
+function buildCaption({ tema, perfil, producto, publico, b1, b2, b3, plataforma }) {
   const ben1    = b1 || 'Identifica los 20 restaurantes con más probabilidad de compra en tu zona';
   const ben2    = b2 || 'Reduce el tiempo de seguimiento de 2 horas a menos de 20 minutos';
   const ben3    = b3 || 'Aumenta tu tasa de cierre un 35% con secuencias personalizadas';
   const hashtag = producto.toLowerCase().replace(/\s+/g, '');
+
+  if (plataforma === 'instagram') {
+    return `${tema} 🍷
+
+Si vendes vino a restaurantes y el seguimiento se te escapa, guarda este carrusel.
+
+Desliza 👉 y cuéntame en comentarios cuál es tu mayor reto con la hostelería.
+
+#bodega #vinoespañol #enoturismo #hostelería #ventasdevino #${hashtag}`;
+  }
 
   return `📌 ${tema}
 
@@ -178,7 +395,7 @@ Lo que vas a ver:
 }
 
 // ── Render ─────────────────────────────────────────────────────────────────
-function renderCarousel(slides, caption) {
+function renderCarousel(slides, caption, plataforma) {
   totalSlides  = slides.length;
   currentSlide = 0;
   slideVisuals = slides.map(s => s.visual || '');
@@ -192,10 +409,10 @@ function renderCarousel(slides, caption) {
 <nav class="carousel-nav">
   <button class="nav-btn" id="prev-btn" disabled>&#8592;</button>
   <div class="dots" id="dots">${buildDots(totalSlides)}</div>
-  <button class="nav-btn" id="next-btn">&#8594;</button>
+  <button class="nav-btn" id="next-btn"${totalSlides < 2 ? ' disabled' : ''}>&#8594;</button>
 </nav>`;
 
-  previewActions.classList.remove('hidden');
+  previewActions.classList.toggle('hidden', isGenerating);
 
   document.getElementById('prev-btn').addEventListener('click', () => goTo(currentSlide - 1));
   document.getElementById('next-btn').addEventListener('click', () => goTo(currentSlide + 1));
@@ -205,7 +422,10 @@ function renderCarousel(slides, caption) {
   visualDescSection.classList.remove('hidden');
 
   captionText.textContent = caption;
-  captionSection.classList.remove('hidden');
+  captionLabel.textContent = `Caption para ${plataforma === 'instagram' ? 'Instagram' : 'LinkedIn'}`;
+  captionSection.classList.toggle('hidden', !caption);
+  pdfBtn.classList.toggle('btn-highlight', plataforma !== 'instagram');
+  zipBtn.classList.toggle('btn-highlight', plataforma === 'instagram');
 
   lastGeneratedHTML = buildExportHTML(slides);
 }
@@ -327,12 +547,12 @@ function copyAllText() {
   });
 
   if (lastCaption) {
-    text += `=== CAPTION LINKEDIN ===\n${lastCaption}\n`;
+    text += `=== CAPTION ===\n${lastCaption}\n`;
   }
 
   navigator.clipboard.writeText(text).then(() => {
     copyTextBtn.textContent = 'Copiado ✓';
-    setTimeout(() => { copyTextBtn.textContent = 'Copiar todo'; }, 2000);
+    setTimeout(() => { copyTextBtn.textContent = 'Copiar texto'; }, 2000);
   });
 }
 
