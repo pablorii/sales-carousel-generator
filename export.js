@@ -6,18 +6,149 @@
 const EXPORT_W = 1080;
 const EXPORT_H = 1350;   // 4:5, carousels and posts
 const STORY_H  = 1920;   // 9:16, stories
-const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+const FONT_STACK = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 const ACCENT = '#a89af7';
 
-const THEME_GRADIENTS = {
-  hook:     ['#1a0a2e', '#2d1654'],
-  problem:  ['#1a0e0a', '#2e1710'],
-  solution: ['#0a1a14', '#0e2e20'],
-  feature:  ['#0d0d2a', '#141440'],
-  proof:    ['#0a1520', '#102030'],
-  cta:      ['#1a0830', '#3a0f6e'],
-  default:  ['#141420', '#1c1c30'],
+// ── Slide layouts: the agent picks one per slide; old slides get one here ──
+const LAYOUTS = ['portada', 'foto', 'producto', 'dato', 'cita', 'texto'];
+function slideLayout(slide, index, total) {
+  if (LAYOUTS.includes(slide.layout)) return slide.layout;
+  const plain = String(slide.headline || '').replace(/<[^>]+>/g, '');
+  const list = Array.isArray(slide.bullets) && slide.bullets.length;
+  if (/^[+\d][\d.,%€ ]*\S*/.test(plain) && plain.length < 36 && !list) return 'dato';
+  if (slide.foto && list) return 'producto';
+  if (slide.foto) return 'portada';
+  return 'texto';
+}
+
+// ── Brand palette: each company's slides use its own colours and lettering ──
+const DEFAULT_BRAND = { colores: ['#2d1654', '#0e2e20', '#a89af7'], letra: 'moderna' };
+const BRAND_FONTS = {
+  clasica:   '"Playfair Display", Georgia, "Times New Roman", serif',
+  moderna:   FONT_STACK,
+  artesanal: '"Fraunces", Georgia, serif',
 };
+
+function hexRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function rgbHex(rgb) {
+  return '#' + rgb.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+}
+function mixHex(a, b, t) {
+  const x = hexRgb(a), y = hexRgb(b);
+  return rgbHex(x.map((v, i) => v + (y[i] - v) * t));
+}
+function luminance(hex) {
+  const [r, g, b] = hexRgb(hex).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrast(a, b) {
+  const [l1, l2] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+// Dark or white text, whichever reads better on the colour.
+function inkOn(bg) {
+  return contrast(bg, '#ffffff') >= contrast(bg, '#1b1712') ? '#ffffff' : '#1b1712';
+}
+function rgba(hex, alpha) {
+  return `rgba(${hexRgb(hex).join(',')},${alpha})`;
+}
+// Pushes a colour towards white or black until it reads on the background.
+function readableOn(color, bg, min = 3) {
+  const target = luminance(bg) > 0.4 ? '#000000' : '#ffffff';
+  let c = color;
+  for (let t = 0.15; contrast(c, bg) < min && t <= 1; t += 0.15) c = mixHex(color, target, t);
+  return c;
+}
+
+/**
+ * Colours and fonts for one company's slides. ficha.marca = { colores[], letra }.
+ * Returns { font, themes: { hook: {bg1, bg2, ink, muted, acc, btn, btnInk}, ... } }.
+ */
+function brandPalette(ficha) {
+  const marca = (ficha && ficha.marca) || {};
+  const cols = Array.isArray(marca.colores) && marca.colores.length ? marca.colores : DEFAULT_BRAND.colores;
+  const p = cols[0];
+  const sec = cols[1] || mixHex(p, '#000000', 0.45);
+  const acc = cols[2] || mixHex(p, '#ffffff', 0.55);
+  const dark = (c, t) => mixHex(c, '#000000', t);
+  const bgs = {
+    hook:     [p, dark(p, 0.25)],
+    problem:  [dark(p, 0.6), dark(p, 0.75)],
+    solution: [sec, dark(sec, 0.25)],
+    feature:  [dark(sec, 0.45), dark(sec, 0.62)],
+    proof:    [dark(mixHex(p, sec, 0.5), 0.4), dark(mixHex(p, sec, 0.5), 0.58)],
+    cta:      [p, mixHex(p, acc, 0.3)],
+    default:  [p, dark(p, 0.25)],
+  };
+  const themes = {};
+  for (const [name, [bg1, bg2]] of Object.entries(bgs)) {
+    const mid = mixHex(bg1, bg2, 0.5);
+    const ink = inkOn(mid);
+    const accent = readableOn(acc, mid, 3);
+    const btn = contrast(acc, mid) >= 1.6 ? acc : ink;
+    themes[name] = {
+      bg1, bg2, ink, accent,
+      muted: rgba(ink, 0.74),
+      faint: rgba(ink, 0.45),
+      btn,
+      btnInk: inkOn(btn),
+    };
+  }
+  // Over a photo: white text on a shade of the brand's darkest colour.
+  const shade = luminance(p) < luminance(sec) ? dark(p, 0.35) : dark(sec, 0.35);
+  const photoAcc = readableOn(acc, shade, 3);
+  themes.photo = {
+    bg1: shade, bg2: shade, ink: '#ffffff', accent: photoAcc,
+    muted: 'rgba(255,255,255,0.86)', faint: 'rgba(255,255,255,0.7)',
+    btn: photoAcc, btnInk: inkOn(photoAcc), shade,
+  };
+  return { font: BRAND_FONTS[marca.letra] || BRAND_FONTS.moderna, themes, name: (ficha && ficha.nombre) || '', logo: brandLogoUrl(ficha) };
+}
+
+// The company's icon, from its official website, through Google's favicon service.
+function brandLogoUrl(ficha) {
+  try {
+    const host = new URL(ficha && ficha.web).hostname;
+    return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=128`;
+  } catch { return null; }
+}
+
+// Loads a slide photo for the canvas. Sites that don't allow it (no CORS)
+// resolve to null and the slide is exported with the brand colours instead.
+function loadPhoto(url) {
+  if (!url) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    setTimeout(() => resolve(null), 8000);
+    img.src = url;
+  });
+}
+
+// Loads the logo for the canvas; resolves to null if it can't be drawn.
+function loadLogo(url) {
+  if (!url) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img.naturalWidth > 16 ? img : null);
+    img.onerror = () => resolve(null);
+    setTimeout(() => resolve(null), 4000);
+    img.src = url;
+  });
+}
+
+// Inline CSS variables for one slide in the on-screen preview.
+function slideStyleVars(pal, theme, photo) {
+  const t = photo ? pal.themes.photo : (pal.themes[theme] || pal.themes.default);
+  const bg = photo ? `--photo:url('${photo.replace(/'/g, '%27')}');--shade:${t.shade};` : '';
+  return `${bg}--bg1:${t.bg1};--bg2:${t.bg2};--ink:${t.ink};--muted:${t.muted};--faint:${t.faint};--acc:${t.accent};--btn:${t.btn};--btn-ink:${t.btnInk};--hfont:${pal.font.replace(/"/g, "'")}`;
+}
 
 // ── Text helpers ──────────────────────────────────────────────────────────
 function decodeEntities(str) {
@@ -35,7 +166,9 @@ function richWords(html) {
     if (/^<em>$/i.test(part))   { em = true;  continue; }
     if (/^<\/em>$/i.test(part)) { em = false; continue; }
     const text = decodeEntities(part.replace(/<[^>]+>/g, ''));
-    text.split(/\s+/).filter(Boolean).forEach(w => words.push({ text: w, em }));
+    // A word right after </em> with no space ("ella</em>.") is glued to it.
+    const glueFirst = words.length && /^\S/.test(text);
+    text.split(/\s+/).filter(Boolean).forEach((w, i) => words.push({ text: w, em, glue: glueFirst && i === 0 }));
   }
   return words;
 }
@@ -47,29 +180,33 @@ function wrapWords(ctx, words, maxWidth) {
   const space = ctx.measureText(' ').width;
   for (const w of words) {
     const ww = ctx.measureText(w.text).width;
-    if (line.length && width + space + ww > maxWidth) {
+    const gap = w.glue ? 0 : space;
+    if (line.length && !w.glue && width + space + ww > maxWidth) {
       lines.push(line);
       line = [];
       width = 0;
     }
-    width += (line.length ? space : 0) + ww;
+    width += (line.length ? gap : 0) + ww;
     line.push(w);
   }
   if (line.length) lines.push(line);
   return lines;
 }
 
-function drawRichLine(ctx, line, x, y, color) {
+function drawRichLine(ctx, line, x, y, color, accent = ACCENT) {
   const space = ctx.measureText(' ').width;
-  for (const w of line) {
-    ctx.fillStyle = w.em ? ACCENT : color;
+  line.forEach((w, i) => {
+    if (i && w.glue) x -= space;
+    ctx.fillStyle = w.em ? accent : color;
     ctx.fillText(w.text, x, y);
     x += ctx.measureText(w.text).width + space;
-  }
+  });
 }
 
 // ── Slide → canvas ────────────────────────────────────────────────────────
-function renderSlideCanvas(slide, index, total, brand, formato) {
+function renderSlideCanvas(slide, index, total, brand, formato, pal = brandPalette(null), logo = null, photo = null) {
+  const T = photo ? pal.themes.photo : (pal.themes[slide.theme] || pal.themes.default);
+  const HFONT = pal.font;
   const EXPORT_H = formato === 'story' ? STORY_H : 1350;
   const canvas = document.createElement('canvas');
   canvas.width  = EXPORT_W;
@@ -78,30 +215,57 @@ function renderSlideCanvas(slide, index, total, brand, formato) {
   const padX = 110;
   const maxW = EXPORT_W - padX * 2;
 
+  const layout = slideLayout(slide, index, total);
+  const split = layout === 'producto' && photo;     // photo on top, panel below
+  const panelTop = split ? Math.round(EXPORT_H * 0.56) : 0;
+
   // Background
-  const [c1, c2] = THEME_GRADIENTS[slide.theme] || THEME_GRADIENTS.default;
   const grad = ctx.createLinearGradient(0, 0, EXPORT_W, EXPORT_H);
-  grad.addColorStop(0, c1);
-  grad.addColorStop(1, c2);
+  grad.addColorStop(0, T.bg1);
+  grad.addColorStop(1, T.bg2);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, EXPORT_W, EXPORT_H);
 
-  ctx.fillStyle = 'rgba(255,255,255,0.035)';
-  ctx.beginPath();
-  ctx.arc(EXPORT_W - 60, 60, 380, 0, Math.PI * 2);
-  ctx.fill();
+  if (photo) {
+    const H = split ? panelTop : canvas.height;
+    const scale = Math.max(EXPORT_W / photo.naturalWidth, H / photo.naturalHeight);
+    const w = photo.naturalWidth * scale, h = photo.naturalHeight * scale;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, EXPORT_W, H); ctx.clip();
+    ctx.drawImage(photo, (EXPORT_W - w) / 2, (H - h) / 2, w, h);
+    ctx.restore();
+    if (split) {
+      ctx.fillStyle = T.shade;
+      ctx.fillRect(0, panelTop, EXPORT_W, EXPORT_H - panelTop);
+    } else {
+      // Shade only the lower part, so the photo stays clean on top.
+      const shade = ctx.createLinearGradient(0, 0, 0, H);
+      shade.addColorStop(0, rgba(T.shade, 0.15));
+      shade.addColorStop(0.4, rgba(T.shade, 0.15));
+      shade.addColorStop(0.75, rgba(T.shade, 0.75));
+      shade.addColorStop(1, rgba(T.shade, 0.95));
+      ctx.fillStyle = shade;
+      ctx.fillRect(0, 0, EXPORT_W, H);
+    }
+  }
 
   ctx.textBaseline = 'top';
 
+  if (layout === 'cita') {
+    ctx.font = `800 260px ${HFONT}`;
+    ctx.fillStyle = T.accent;
+    ctx.fillText('“', padX - 10, 120);
+  }
+
   // Headline: shrink until it fits in 6 lines
-  let hSize = 86;
+  let hSize = layout === 'dato' ? 150 : layout === 'foto' ? 64 : 86;
   let hLines;
   const hWords = richWords(slide.headline);
   do {
-    ctx.font = `800 ${hSize}px ${FONT_STACK}`;
+    ctx.font = `800 ${hSize}px ${HFONT}`;
     hLines = wrapWords(ctx, hWords, maxW);
     hSize -= 4;
-  } while (hLines.length > 6 && hSize > 56);
+  } while (hLines.length > (layout === 'dato' ? 3 : 6) && hSize > 56);
   hSize += 4;
   const hLineH = Math.round(hSize * 1.18);
 
@@ -111,48 +275,54 @@ function renderSlideCanvas(slide, index, total, brand, formato) {
   ctx.font = `400 ${bSize}px ${FONT_STACK}`;
   let bodyLines = [];
   let bulletBlocks = [];
-  if (Array.isArray(slide.bullets) && slide.bullets.length) {
+  if (layout === 'foto') {
+    // A photo slide carries only its line of text.
+  } else if (Array.isArray(slide.bullets) && slide.bullets.length) {
     bulletBlocks = slide.bullets.map(b => wrapWords(ctx, richWords(b), maxW - 56));
   } else if (slide.body) {
     bodyLines = wrapWords(ctx, richWords(slide.body), maxW);
   }
 
-  const tagH    = slide.tag ? 70 : 0;
+  const showTag = slide.tag && ['texto', 'dato', 'producto'].includes(layout);
+  const tagH    = showTag ? 70 : 0;
   const headH   = hLines.length * hLineH;
   const bodyH   = bodyLines.length * bLineH
                 + bulletBlocks.reduce((sum, b) => sum + b.length * bLineH + 24, 0);
   const ctaH    = (slide.cta ? 150 : 0) + (slide.sticker ? 230 : 0);
   const gap     = bodyH ? 44 : 0;
-  let y = Math.max(140, (EXPORT_H - (tagH + headH + gap + bodyH + ctaH)) / 2 - 30);
+  const contentH = tagH + headH + gap + bodyH + ctaH;
+  // With a photo the text sits low, so the picture shows above it.
+  let y;
+  if (split) y = panelTop + 70;
+  else if (photo || layout === 'portada' || layout === 'foto') y = Math.max(140, EXPORT_H - 200 - contentH);
+  else y = Math.max(layout === 'cita' ? 400 : 140, (EXPORT_H - contentH) / 2 - 30);
 
-  if (slide.tag) {
-    ctx.font = `700 28px ${FONT_STACK}`;
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '5px';
-    ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    ctx.fillText(decodeEntities(slide.tag).toUpperCase(), padX, y);
-    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+  if (showTag) {
+    ctx.font = `600 32px ${FONT_STACK}`;
+    ctx.fillStyle = T.accent;
+    ctx.fillText(decodeEntities(slide.tag), padX, y);
     y += tagH;
   }
 
-  ctx.font = `800 ${hSize}px ${FONT_STACK}`;
+  ctx.font = `800 ${hSize}px ${HFONT}`;
   for (const line of hLines) {
-    drawRichLine(ctx, line, padX, y, '#ffffff');
+    drawRichLine(ctx, line, padX, y, layout === 'dato' ? T.accent : T.ink, T.accent);
     y += hLineH;
   }
   y += gap;
 
   ctx.font = `400 ${bSize}px ${FONT_STACK}`;
   for (const line of bodyLines) {
-    drawRichLine(ctx, line, padX, y, 'rgba(255,255,255,0.75)');
+    drawRichLine(ctx, line, padX, y, T.muted, T.accent);
     y += bLineH;
   }
   for (const block of bulletBlocks) {
-    ctx.fillStyle = ACCENT;
+    ctx.fillStyle = T.accent;
     ctx.font = `400 28px ${FONT_STACK}`;
     ctx.fillText('✦', padX, y + 8);
     ctx.font = `400 ${bSize}px ${FONT_STACK}`;
     for (const line of block) {
-      drawRichLine(ctx, line, padX + 56, y, 'rgba(255,255,255,0.82)');
+      drawRichLine(ctx, line, padX + 56, y, T.muted, T.accent);
       y += bLineH;
     }
     y += 24;
@@ -178,14 +348,11 @@ function renderSlideCanvas(slide, index, total, brand, formato) {
     const label = decodeEntities(slide.cta.replace(/<[^>]+>/g, ''));
     const w = ctx.measureText(label).width + 110;
     const h = 96;
-    const btn = ctx.createLinearGradient(padX, y, padX + w, y + h);
-    btn.addColorStop(0, '#7c6af7');
-    btn.addColorStop(1, ACCENT);
-    ctx.fillStyle = btn;
+    ctx.fillStyle = T.btn;
     ctx.beginPath();
     ctx.roundRect ? ctx.roundRect(padX, y, w, h, h / 2) : ctx.rect(padX, y, w, h);
     ctx.fill();
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = T.btnInk;
     ctx.textBaseline = 'middle';
     ctx.fillText(label, padX + 55, y + h / 2 + 2);
     ctx.textBaseline = 'top';
@@ -193,11 +360,16 @@ function renderSlideCanvas(slide, index, total, brand, formato) {
 
   // Footer: brand on the left, counter and swipe hint on the right
   ctx.font = `700 30px ${FONT_STACK}`;
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.fillText(brand || '', padX, EXPORT_H - 110);
+  ctx.font = `700 32px ${HFONT}`;
+  ctx.fillStyle = T.faint;
+  let brandX = padX;
+  if (logo) {
+    try { ctx.drawImage(logo, padX, EXPORT_H - 118, 48, 48); brandX += 64; } catch {}
+  }
+  ctx.fillText(brand || '', brandX, EXPORT_H - 110);
   const counter = total > 1 ? `${index + 1} / ${total}${index < total - 1 && formato !== 'story' ? '   →' : ''}` : '';
   ctx.font = `600 30px ${FONT_STACK}`;
-  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.fillStyle = T.faint;
   ctx.textAlign = 'right';
   ctx.fillText(counter, EXPORT_W - padX, EXPORT_H - 110);
   ctx.textAlign = 'left';
@@ -214,9 +386,15 @@ function canvasToBytes(canvas, type, quality) {
   });
 }
 
-async function renderAllSlides(slides, brand, formato) {
-  if (document.fonts && document.fonts.ready) await document.fonts.ready;
-  return slides.map((s, i) => renderSlideCanvas(s, i, slides.length, brand, formato));
+async function renderAllSlides(slides, ficha, formato) {
+  const pal = brandPalette(ficha);
+  if (document.fonts) {
+    try { await Promise.all([document.fonts.load(`800 80px ${pal.font}`), document.fonts.load(`700 32px ${pal.font}`)]); } catch {}
+    await document.fonts.ready;
+  }
+  const logo = await loadLogo(pal.logo);
+  const photos = await Promise.all(slides.map(s => loadPhoto(s.foto)));
+  return slides.map((s, i) => renderSlideCanvas(s, i, slides.length, ficha && ficha.nombre, formato, pal, logo, photos[i]));
 }
 
 // ── PDF writer (one JPEG per page) ────────────────────────────────────────
@@ -335,15 +513,15 @@ function buildZip(files) {
 }
 
 // ── Public helpers used by script.js ──────────────────────────────────────
-async function exportPiecePDF(piece, brand) {
-  const canvases = await renderAllSlides(piece.slides, brand, piece.formato);
+async function exportPiecePDF(piece, ficha) {
+  const canvases = await renderAllSlides(piece.slides, ficha, piece.formato);
   const jpegs = await Promise.all(canvases.map(c => canvasToBytes(c, 'image/jpeg', 0.92)));
   return buildPDF(jpegs, EXPORT_W, canvases[0].height);
 }
 
 // One image → a PNG; several → a ZIP of PNGs.
-async function exportPieceImages(piece, brand) {
-  const canvases = await renderAllSlides(piece.slides, brand, piece.formato);
+async function exportPieceImages(piece, ficha) {
+  const canvases = await renderAllSlides(piece.slides, ficha, piece.formato);
   const pngs = await Promise.all(canvases.map(c => canvasToBytes(c, 'image/png')));
   if (pngs.length === 1) return { blob: new Blob([pngs[0]], { type: 'image/png' }), ext: 'png' };
   const prefix = piece.formato === 'story' ? 'story' : 'slide';

@@ -8,7 +8,7 @@ const ENGINES = {
   gemini: {
     storage: 'scg_gemini_key',
     placeholder: 'API key de Google AI Studio',
-    noKey: 'Crea una API key gratis en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (sin tarjeta). Mientras, puedes explorar la empresa de ejemplo.',
+    noKey: 'Crea una API key gratis en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (sin tarjeta). Con ella, escribe el nombre de cualquier empresa y el agente la investiga.',
     withKey: 'Plan gratuito de Gemini: 0 €, con límites diarios. Google puede usar lo que envíes en el plan gratuito para mejorar sus productos. La clave se guarda solo en este navegador.',
   },
   claude: {
@@ -19,7 +19,6 @@ const ENGINES = {
   },
 };
 const ENGINE_STORAGE = 'vr_engine';
-const EXAMPLE_FUENTE  = 'Bodega familiar en Ribera del Duero que elabora tintos de crianza y reserva con uva de viñedos viejos. Vende sobre todo a restaurantes de Madrid y Valladolid, quiere entrar en hoteles y abre su bodega a visitas los fines de semana.';
 const FORMAT_LABEL    = { carousel: 'Carrusel', post: 'Publicación', story: 'Story', reel: 'Reel' };
 const NET_LABEL       = { instagram: 'Instagram', linkedin: 'LinkedIn', tiktok: 'TikTok' };
 const STATUS_GROUPS   = {
@@ -68,7 +67,8 @@ const PROSPECT_GROUPS = {
 // ── Init ───────────────────────────────────────────────────────────────────
 (function init() {
   Store.recoverInterrupted();
-  if (!Store.companies().length) seedDemoCompany();
+  removeDemoCompanies();
+  loadShowcaseOnce();
 
   const savedEngine = localStorage.getItem(ENGINE_STORAGE);
   if (ENGINES[savedEngine]) document.querySelector(`input[name="engine"][value="${savedEngine}"]`).checked = true;
@@ -92,8 +92,8 @@ const PROSPECT_GROUPS = {
   });
 
   $('new-company-btn').addEventListener('click', () => { showNewCompany = true; render(); fuenteInput.focus(); });
-  $('load-example-btn').addEventListener('click', () => { fuenteInput.value = EXAMPLE_FUENTE; updateButtons(); });
   fuenteInput.addEventListener('input', updateButtons);
+  fuenteInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !researchBtn.disabled) createCompany(); });
   researchBtn.addEventListener('click', createCompany);
 
   $('toggle-ficha-btn').addEventListener('click', () => {
@@ -156,7 +156,7 @@ function syncNetworkOptions() {
 function updateMode() {
   const ai = !!getApiKey();
   const engine = ENGINES[currentProvider()];
-  modeBadge.textContent = ai ? 'Agente activo' : 'Modo demo';
+  modeBadge.textContent = ai ? 'Agente activo' : 'Sin clave';
   modeBadge.dataset.mode = ai ? 'ai' : 'demo';
   apiKeyInput.placeholder = engine.placeholder;
   modeNote.innerHTML = ai ? engine.withKey : engine.noKey;
@@ -192,7 +192,10 @@ function render() {
 
   $('company-name').textContent = company.ficha.nombre;
   $('company-summary').textContent = [company.ficha.ubicacion, company.ficha.resumen].filter(Boolean).join(' · ');
+  $('company-notice').textContent = company.aviso || '';
+  $('company-notice').classList.toggle('hidden', !company.aviso);
   fichaCard.innerHTML = fichaHTML(company);
+  bindBrandEditor(company);
   fichaCard.classList.add('hidden');
   $('toggle-ficha-btn').textContent = 'Ver ficha';
   $('net-instagram').checked = company.redes.includes('instagram');
@@ -221,7 +224,7 @@ function renderCompanyList() {
     const li = document.createElement('li');
     const btn = document.createElement('button');
     btn.className = 'company-item' + (active && c.id === active.id && !showNewCompany ? ' active' : '');
-    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.demo ? ' <em class="demo-tag">demo</em>' : ''}</span>${pending ? `<span class="count">${pending}</span>` : ''}`;
+    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.showcase ? ' <em class="demo-tag">ejemplo</em>' : ''}</span>${pending ? `<span class="count">${pending}</span>` : ''}`;
     btn.addEventListener('click', () => { showNewCompany = false; Store.setActive(c.id); hideError(); render(); });
     li.appendChild(btn);
     companyList.appendChild(li);
@@ -229,22 +232,56 @@ function renderCompanyList() {
 }
 
 function fichaHTML(company) {
-  const f = company.ficha;
+  const f = normalizeFicha(company.ficha);
   const list = (items) => items.length ? `<ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : '—';
+  const row = (label, html) => html && html !== '—' ? `<dt>${label}</dt><dd>${html}</dd>` : '';
   const sources = f.fuentes.map(url => {
     const safe = /^https?:\/\//.test(url) ? esc(url) : '#';
     return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(url))}</a>`;
   }).join(' · ');
+  const cols = f.marca.colores || DEFAULT_BRAND.colores;
+  const letra = f.marca.letra || 'moderna';
+  const color = (i, label) => `<label>${label}<input type="color" data-brand-color="${i}" value="${esc(cols[i] || cols[0])}"></label>`;
   return `
 <div class="brief-title">Ficha de la empresa</div>
 <dl>
+  <dt>Marca</dt><dd><div class="brand-row">
+    ${color(0, 'Principal')}${color(1, 'Secundario')}${color(2, 'Acento')}
+    <label>Letra <select data-brand-font>
+      ${[['clasica', 'Clásica'], ['moderna', 'Moderna'], ['artesanal', 'Artesanal']].map(([v, l]) => `<option value="${v}"${v === letra ? ' selected' : ''}>${l}</option>`).join('')}
+    </select></label>
+  </div></dd>
+  ${row('Web', f.web ? `${pal_logo(f)}<a href="${esc(f.web)}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(f.web))}</a>` : '')}
+  ${row('Redes', f.redes_sociales.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(u))}</a>`).join(' · '))}
+  ${row('Historia', esc(f.historia))}
   <dt>Tono</dt><dd>${esc(f.tono || '—')}</dd>
+  ${row('Sus expresiones', esc(f.expresiones.join(' · ')))}
+  ${row('Nunca', esc(f.evitar.join(' · ')))}
+  ${row('Lo que solo ellos tienen', list(f.diferencias))}
+  ${row('Nombres propios', esc(f.nombres.join(', ')))}
   <dt>Públicos</dt><dd>${esc(f.publicos.join(', ') || '—')}</dd>
   <dt>Productos</dt><dd>${list(f.productos)}</dd>
+  ${row('Ofertas y servicios', list(f.ofertas))}
   <dt>Datos reales</dt><dd>${list(f.datos)}</dd>
   <dt>Temas</dt><dd>${list(f.temas)}</dd>
   ${sources ? `<dt>Fuentes</dt><dd class="brief-sources">${sources}</dd>` : ''}
 </dl>`;
+}
+
+function pal_logo(f) {
+  const url = brandLogoUrl(f);
+  return url ? `<img class="ficha-logo" src="${esc(url)}" alt="" onerror="this.remove()">` : '';
+}
+
+// Colours and lettering of the company's slides, editable from its profile.
+function bindBrandEditor(company) {
+  const save = () => {
+    const colores = [...fichaCard.querySelectorAll('[data-brand-color]')].map(i => i.value);
+    const letra = fichaCard.querySelector('[data-brand-font]').value;
+    Store.updateCompany(company.id, { ficha: { ...company.ficha, marca: { colores, letra } } });
+    renderPieces();
+  };
+  fichaCard.querySelectorAll('[data-brand-color], [data-brand-font]').forEach(el => el.addEventListener('change', save));
 }
 
 function renderPieces() {
@@ -351,7 +388,7 @@ function pieceCard(piece, company) {
   </div>
 </div>`;
 
-  mountCarousel(card.querySelector('.piece-preview'), piece);
+  mountCarousel(card.querySelector('.piece-preview'), piece, company.ficha);
 
   const actions = card.querySelector('.piece-actions');
   const add = (label, handler, cls = '') => {
@@ -405,23 +442,26 @@ function setStatus(piece, status) {
 }
 
 // Small self-contained carousel for one piece.
-function mountCarousel(container, piece) {
+function mountCarousel(container, piece, ficha) {
+  const pal = brandPalette(ficha);
   const slides = piece.slides;
   if (!slides.length) {
     container.innerHTML = `<div class="placeholder small"><div class="placeholder-icon spinning">⟳</div><p>Escribiendo…</p></div>`;
     return;
   }
   let current = Math.min(container._current || 0, slides.length - 1);
+  const media = `<div class="carousel-container fmt-${piece.formato}">
+  <div class="carousel-track">${slides.map((s, i) => buildSlideHTML(s, i, slides.length, pal)).join('')}</div>
+</div>`;
   container.innerHTML = `
-<div class="carousel-container fmt-${piece.formato}">
-  <div class="carousel-track">${slides.map((s, i) => buildSlideHTML(s, i, slides.length)).join('')}</div>
-</div>
+${ficha ? socialFrame(piece, ficha, media) : media}
 ${slides.length > 1 ? `<nav class="carousel-nav">
   <button class="nav-btn prev" aria-label="Anterior">&#8592;</button>
   <div class="dots">${slides.map((_, i) => `<div class="dot" data-i="${i}"></div>`).join('')}</div>
   <button class="nav-btn next" aria-label="Siguiente">&#8594;</button>
 </nav>` : ''}
-<p class="visual-note"></p>`;
+<p class="visual-note"></p>
+${(ficha?.imagenes || []).length ? '<button type="button" class="link-btn photo-btn">Cambiar foto de este slide</button>' : ''}`;
 
   const track = container.querySelector('.carousel-track');
   const note  = container.querySelector('.visual-note');
@@ -440,11 +480,33 @@ ${slides.length > 1 ? `<nav class="carousel-nav">
   container.querySelector('.prev')?.addEventListener('click', () => go(current - 1));
   container.querySelector('.next')?.addEventListener('click', () => go(current + 1));
   container.querySelectorAll('.dot').forEach(d => d.addEventListener('click', () => go(Number(d.dataset.i))));
+  container.querySelector('.photo-btn')?.addEventListener('click', () => {
+    // Cycles the current slide through the company's real photos, then none.
+    const options = [...ficha.imagenes.map(im => im.url), null];
+    const i = options.indexOf(slides[current].foto ?? null);
+    const updated = slides.map((sl, j) => j === current ? { ...sl, foto: options[(i + 1) % options.length] } : sl);
+    Store.updatePiece(piece.id, { slides: updated });
+    mountCarousel(container, Store.piece(piece.id), ficha);
+  });
   go(current);
+  applySlidePhotos(container, pal);
 }
 
-function buildSlideHTML(s, index, total) {
-  const tag      = s.tag      ? `<div class="slide-tag">${s.tag}</div>` : '';
+function applySlidePhotos(container, pal) {
+  container.querySelectorAll('.slide[data-photo]').forEach(el => {
+    const url = el.dataset.photo;
+    const img = new Image();
+    img.onload = () => {
+      el.setAttribute('style', slideStyleVars(pal, el.dataset.theme, url));
+      el.classList.add('has-photo');
+    };
+    img.src = url;
+  });
+}
+
+function buildSlideHTML(s, index, total, pal) {
+  const layout = slideLayout(s, index, total);
+  const tag      = s.tag ? `<div class="slide-tag">${s.tag}</div>` : '';
   const headline = s.headline ? `<h2 class="slide-headline">${s.headline}</h2>` : '';
   let content    = '';
   if (Array.isArray(s.bullets) && s.bullets.length) {
@@ -454,8 +516,73 @@ function buildSlideHTML(s, index, total) {
   }
   const sticker = s.sticker ? `<div class="slide-sticker">${s.sticker}</div>` : '';
   const cta     = s.cta     ? `<div class="slide-cta-btn">${s.cta}</div>` : '';
-  const counter = total > 1 ? `<div class="slide-counter">${index + 1} / ${total}</div>` : '';
-  return `<div class="slide" data-theme="${s.theme || 'default'}">${tag}${headline}${content}${sticker}${cta}${counter}</div>`;
+  const brandMark = pal && pal.name ? `<div class="slide-brand">${pal.logo ? `<img src="${esc(pal.logo)}" alt="" onerror="this.remove()">` : ''}<span>${esc(pal.name)}</span></div>` : '';
+  const counter = total > 1 ? `<div class="slide-counter">${index + 1}/${total}</div>` : '';
+  let inner;
+  if (layout === 'producto') {
+    inner = `<div class="slide-photo"></div><div class="slide-panel">${tag}${headline}${content}${cta}</div>`;
+  } else if (layout === 'cita') {
+    inner = `<div class="slide-quote-mark">“</div>${headline}${s.body ? `<p class="slide-body slide-attrib">— ${s.body}</p>` : content}${cta}`;
+  } else if (layout === 'foto') {
+    inner = `<div class="slide-text">${headline}</div>`;
+  } else {
+    inner = `<div class="slide-text">${['texto', 'dato'].includes(layout) ? tag : ''}${headline}${content}${sticker}${cta}</div>`;
+  }
+  // The photo is applied once it loads (applySlidePhotos); until then, or if
+  // the brand's site doesn't serve it, the slide keeps the brand colours.
+  const style = pal ? ` style="${slideStyleVars(pal, s.theme)}"` : '';
+  const photo = s.foto ? ` data-photo="${esc(s.foto)}"` : '';
+  return `<div class="slide L-${layout}" data-theme="${s.theme || 'default'}" data-layout="${layout}"${photo}${style}>${brandMark}${inner}${counter}</div>`;
+}
+
+// Instagram / LinkedIn / TikTok handle for the preview frame.
+function socialHandle(ficha) {
+  const ig = (ficha.redes_sociales || []).find(u => /instagram\.com\//.test(u));
+  if (ig) { const m = ig.match(/instagram\.com\/([^/?#]+)/); if (m) return m[1]; }
+  return slugify(ficha.nombre || 'marca').replace(/-/g, '');
+}
+
+// A function declaration, so it exists when init() renders the first cards.
+function icons() { return {
+  heart: '<svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8.2 3.4 5 6.6 5c2 0 3.4 1.1 4.4 2.5C12 6.1 13.4 5 15.4 5c3.2 0 5.6 3.2 4.1 6.7C19.5 16.4 12 21 12 21z"/></svg>',
+  comment: '<svg viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-12.6 7.4L3 21l1.6-5.2A8.5 8.5 0 1 1 21 12z"/></svg>',
+  send: '<svg viewBox="0 0 24 24"><path d="M22 3 9.5 13.5M22 3l-7 18-4-8-8-4z"/></svg>',
+  save: '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>',
+  music: '<svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zm11-2a3 3 0 1 1-3-3 3 3 0 0 1 3 3z"/></svg>',
+}; }
+
+// Wraps the slides in a mock of the post as it would look on the network.
+function socialFrame(piece, ficha, media) {
+  const handle = esc(socialHandle(ficha));
+  const name = esc(ficha.nombre || '');
+  const logo = brandLogoUrl(ficha);
+  const avatar = `<span class="sf-avatar">${logo ? `<img src="${esc(logo)}" alt="" onerror="this.remove()">` : ''}<b>${name.charAt(0)}</b></span>`;
+  const caption = esc(piece.caption || '');
+  const short = caption.length > 140 ? caption.slice(0, 140).replace(/\s+\S*$/, '') + '… <span class="sf-more">más</span>' : caption;
+  const tags = (piece.hashtags || []).map(h => `<span class="sf-tag">${esc(h)}</span>`).join(' ');
+  if (piece.red === 'linkedin') {
+    return `<div class="sf sf-linkedin">
+  <div class="sf-head">${avatar}<div><b>${name}</b><small>${esc(ficha.sector || 'Empresa')} · ${esc(formatDay(piece.fecha || isoDate(new Date())))}</small></div></div>
+  <p class="sf-caption">${short.replace(/\n/g, '<br>')}${tags ? `<br>${tags}` : ''}</p>
+  ${media}
+  <div class="sf-bar"><span>Recomendar</span><span>Comentar</span><span>Compartir</span><span>Enviar</span></div>
+</div>`;
+  }
+  if (piece.formato === 'story') {
+    return `<div class="sf sf-story"><div class="sf-overlay">${avatar}<b>${handle}</b></div>${media}</div>`;
+  }
+  if (piece.formato === 'reel') {
+    return `<div class="sf sf-reel sf-${piece.red}">${media}
+  <div class="sf-side">${icons().heart}${icons().comment}${icons().send}</div>
+  <div class="sf-reel-foot">${avatar}<b>${handle}</b><p>${esc((piece.caption || '').slice(0, 80))}</p><small>${icons().music} Audio original · ${name}</small></div>
+</div>`;
+  }
+  return `<div class="sf sf-instagram">
+  <div class="sf-head">${avatar}<div><b>${handle}</b><small>${esc(ficha.ubicacion || '')}</small></div></div>
+  ${media}
+  <div class="sf-actions">${icons().heart}${icons().comment}${icons().send}<span class="sf-spacer"></span>${icons().save}</div>
+  <p class="sf-caption"><b>${handle}</b> ${short.replace(/\n/g, ' ')}${tags ? `<br>${tags}` : ''}</p>
+</div>`;
 }
 
 // ── Agent tasks ────────────────────────────────────────────────────────────
@@ -492,7 +619,7 @@ function createCompany() {
     researchSteps.innerHTML = '';
     researchLog.classList.remove('hidden');
     viewNew.after(researchLog);
-    logTo(researchSteps, /^https?:\/\//.test(fuente) ? 'Empiezo por la web que me has dado' : 'Analizo la descripción y busco la empresa');
+    logTo(researchSteps, /^https?:\/\//.test(fuente) ? 'Empiezo por la web que me has dado' : `Busco la web y las redes de ${fuente}`);
     const working = logTo(researchSteps, 'Investigando…', 'active');
     try {
       const ficha = await researchCompany(fuente, apiKey, {
@@ -939,14 +1066,14 @@ function fileBase(piece, company) {
 
 function downloadImages(piece, company, btn) {
   withBusyButton(btn, 'Creando…', async () => {
-    const { blob, ext } = await exportPieceImages(piece, company.ficha.nombre);
+    const { blob, ext } = await exportPieceImages(piece, company.ficha);
     saveBlob(blob, `${fileBase(piece, company)}.${ext}`);
   });
 }
 
 function downloadPDF(piece, company, btn) {
   withBusyButton(btn, 'Creando…', async () => {
-    saveBlob(await exportPiecePDF(piece, company.ficha.nombre), `${fileBase(piece, company)}.pdf`);
+    saveBlob(await exportPiecePDF(piece, company.ficha), `${fileBase(piece, company)}.pdf`);
   });
 }
 
@@ -983,109 +1110,9 @@ function copyText(text, btn) {
 }
 
 // ── Demo company (no API key needed) ───────────────────────────────────────
-function seedDemoCompany() {
-  const company = Store.addCompany({
-    demo: true,
-    fuente: EXAMPLE_FUENTE,
-    ficha: {
-      nombre: 'Bodega Ejemplo',
-      sector: 'bodega',
-      ubicacion: 'DO Ribera del Duero (ficticia)',
-      resumen: 'Bodega familiar de ejemplo con tintos de crianza y reserva de viñedos viejos. Vende a restaurantes de Madrid y Valladolid y abre a visitas los fines de semana.',
-      tono: 'Cercano, de campo y con orgullo de oficio, sin pedantería',
-      publicos: ['restaurantes', 'hoteles', 'enoturistas'],
-      productos: ['Tinto crianza', 'Tinto reserva de viñas viejas', 'Visita con cata los sábados'],
-      datos: ['Empresa ficticia creada para la demo'],
-      temas: ['Vendimia', 'Viñas viejas', 'Maridajes para la carta', 'Visitas a la bodega'],
-      fuentes: [],
-    },
-  });
-
-  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return isoDate(d); };
-  const campana = 'Que los restaurantes pongan nuestro reserva en la carta de Navidad';
-  const s = (theme, tag, headline, body, extra = {}) => ({ theme, tag, headline, body, bullets: null, cta: null, sticker: null, visual: '', ...extra });
-
-  Store.addPiece(company.id, {
-    formato: 'carousel', red: 'linkedin', status: 'approved', campana,
-    fecha: day(1), hora: '09:30', motivoHora: 'Dueños de restaurante revisan LinkedIn antes del servicio',
-    tema: 'Por qué tu carta necesita un tinto con historia',
-    objetivo: 'Conseguir que restaurantes pidan muestras',
-    angulo: 'Las viñas viejas como argumento de venta en sala',
-    estructura: ['gancho', 'problema', 'bodega', 'beneficio', 'cta'],
-    slides: [
-      s('hook', 'Para hostelería', 'Tu cliente no pide «un crianza». Pide <em>una historia</em> que contar en la mesa.', 'Y el camarero necesita tenerla a mano.', { visual: 'Mesa de restaurante con una copa de tinto a contraluz.' }),
-      s('problem', 'El problema', 'Cartas largas, vinos que no rotan', null, { bullets: ['Treinta tintos que nadie sabe recomendar', 'El cliente acaba pidiendo lo de siempre', 'Las botellas buenas se quedan en el almacén'], visual: 'Carta de vinos larga, con muchas referencias tachadas.' }),
-      s('solution', 'La bodega', 'Presentamos <em>Bodega Ejemplo</em>', 'Tintos de viñas viejas de Ribera, con una historia que tu sala puede contar en veinte segundos.', { visual: 'Viñedo viejo al atardecer.' }),
-      s('feature', 'En sala', 'Un vino fácil de recomendar se vende solo', 'Te damos una ficha de una línea para el equipo de sala y formamos a tus camareros con una cata.', { visual: 'Camarero sirviendo en la mesa.' }),
-      s('cta', 'Siguiente paso', '¿Lo probamos en tu carta este mes?', 'Te enviamos dos botellas de muestra sin compromiso.', { cta: 'Pedir muestras', visual: 'Dos botellas sobre una barra de madera.' }),
-    ],
-    caption: 'Tu cliente no pide «un crianza». Pide una historia.\n\nEn sala, el vino que se recomienda es el que se vende. Por eso cada botella nuestra llega con una frase que tu equipo puede contar en veinte segundos.\n\n¿Cuántos vinos de tu carta sabría recomendar tu camarero ahora mismo?',
-    hashtags: ['#vino', '#hostelería', '#RiberaDelDuero', '#restaurantes', '#cartaDeVinos'],
-  });
-
-  Store.addPiece(company.id, {
-    formato: 'post', red: 'instagram', status: 'published',
-    fecha: day(-2), hora: '20:30', motivoHora: 'Momento de más uso de Instagram entre semana',
-    tema: 'Vendimia de viñas viejas',
-    objetivo: 'Conectar con enoturistas',
-    angulo: 'El trabajo a mano detrás de cada botella',
-    estructura: ['mensaje principal'],
-    slides: [s('hook', 'Vendimia', 'Cepas de <em>80 años</em>. Se vendimian a mano, una a una.', null, { visual: 'Manos cortando un racimo de tempranillo.' })],
-    caption: 'Hay viñas que no admiten prisas 🍇 Así empieza cada botella de nuestro reserva.\n\n¿Te vienes a verlo un sábado?',
-    hashtags: ['#vendimia', '#vino', '#enoturismo', '#RiberaDelDuero', '#viñasviejas', '#bodega'],
-  });
-
-  Store.addPiece(company.id, {
-    formato: 'story', red: 'instagram', status: 'draft',
-    fecha: day(4), hora: '12:00', motivoHora: 'Antes de comer, cuando se decide el plan del finde',
-    tema: 'Encuesta de maridaje para el fin de semana',
-    objetivo: 'Generar interacción y visitas',
-    angulo: 'Pregunta sencilla y planazo de sábado',
-    estructura: ['pregunta', 'respuesta', 'invitación'],
-    slides: [
-      s('hook', 'Pregunta', 'Cordero asado este domingo. ¿Qué abres?', null, { sticker: 'Encuesta: Crianza · Reserva', visual: 'Bandeja de cordero recién salida del horno.' }),
-      s('proof', 'Nuestra apuesta', 'Reserva de viñas viejas', 'Aguanta la grasa y el romero sin despeinarse.', { visual: 'Botella de reserva junto al cordero.' }),
-      s('cta', 'Sábado', 'Pruébalo aquí, con nosotros', 'Visita y cata cada sábado a las 12:00.', { cta: 'Reserva por DM', visual: 'Sala de barricas con luz cálida.' }),
-    ],
-    caption: 'Añadir sticker de encuesta en la primera pantalla y enlace a reservas en la última. Música acústica suave.',
-  });
-
-  Store.addPiece(company.id, {
-    formato: 'reel', red: 'tiktok', status: 'draft', campana,
-    fecha: day(5), hora: '19:00', motivoHora: 'Pico de TikTok al salir del trabajo',
-    tema: 'Lo que pasa en la bodega antes de tu cena de Navidad',
-    objetivo: 'Dar visibilidad al reserva antes de las fiestas',
-    angulo: 'Detrás de las cámaras, del viñedo a la mesa en 20 segundos',
-    estructura: ['gancho', 'barrica', 'mesa', 'llamada a la acción'],
-    slides: [
-      s('hook', '0–3 s', 'Esta botella tiene 80 años', 'Voz: «Bueno, la botella no. Las cepas sí.»', { visual: 'Primer plano de una botella; corte rápido a una cepa retorcida.' }),
-      s('feature', '3–8 s', '18 meses en barrica', 'Voz: «Luego se queda año y medio aquí, a oscuras, sin prisa.»', { visual: 'Travelling lento por la sala de barricas.' }),
-      s('proof', '8–14 s', 'Y termina aquí', 'Se sirve una copa en una mesa navideña con cordero asado.', { visual: 'Mesa de Navidad, copa llenándose a cámara lenta.' }),
-      s('cta', '14–18 s', 'Búscalo en tu restaurante', 'Voz: «Si no lo tienen, diles que nos llamen.»', { cta: 'Síguenos', visual: 'Logo de la bodega sobre la botella.' }),
-    ],
-    caption: 'De la cepa a tu mesa de Navidad 🎄🍷 ¿Ya sabes qué vas a abrir?',
-    hashtags: ['#vino', '#navidad', '#bodega', '#winetok'],
-  });
-
-  Store.addProspect(company.id, {
-    nombre: 'Restaurante La Encina (ficticio)', tipo: 'restaurante', zona: 'Madrid, Chamberí',
-    web: null, email: null, telefono: null, fuente: null, status: 'draft',
-    porQue: 'Cocina castellana de producto con carta de vinos corta centrada en Ribera.',
-    gancho: 'Su cordero asado al horno de leña es el plato más pedido.',
-    asunto: 'Un reserva para vuestro cordero de leña',
-    cuerpo: 'Hola,\n\nVuestro cordero de leña pide un tinto que aguante la grasa y el romero. Somos Bodega Ejemplo, en Ribera del Duero, y hacemos un reserva de viñas viejas que va justo por ahí.\n\nOs propongo pasar 15 minutos un martes por la mañana con dos botellas para que lo prueben tú y tu jefe de sala. Si queréis ver antes cómo trabajamos, te dejo el carrusel donde lo contamos.\n\n¿Te va bien la semana que viene?\n\n[Tu nombre]\nBodega Ejemplo',
-    contenidoReferido: 'Por qué tu carta necesita un tinto con historia',
-  });
-  Store.addProspect(company.id, {
-    nombre: 'Hotel Ribera Plaza (ficticio)', tipo: 'hotel', zona: 'Valladolid',
-    web: null, email: null, telefono: null, fuente: null, status: 'approved',
-    porQue: 'Hotel boutique con restaurante propio y paquetes de enoturismo.',
-    gancho: 'Ofrece escapadas de fin de semana con visita a bodegas.',
-    asunto: 'Una visita más para vuestras escapadas',
-    cuerpo: 'Hola,\n\nHe visto que vuestras escapadas incluyen visita a bodegas. Nosotros abrimos los sábados con una cata entre barricas, a 20 minutos del hotel.\n\nPodemos ofrecer a vuestros huéspedes la visita y tener nuestro crianza en vuestra carta. ¿Te mando la tarifa para hostelería?\n\n[Tu nombre]\nBodega Ejemplo',
-  });
-
-  Store.setActive(company.id);
+// Earlier versions shipped fictional demo companies: remove them.
+function removeDemoCompanies() {
+  for (const c of Store.companies().filter(c => c.demo)) Store.removeCompany(c.id);
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
