@@ -11,7 +11,7 @@
     <header>
       <h1>VineReach Studio</h1>
       <p class="subtitle-demo">Demo interactiva - Fase 1 de VineReach: Sistema de ventas AI para bodegas</p>
-      <p>Un agente de contenido para cada marca: investiga, planifica el calendario y escribe carruseles, publicaciones, stories y reels. Tú apruebas.</p>
+      <p>Un agente para cada marca: atrae con contenido en redes, contacta con clientes B2B y mide el resultado. Tú apruebas.</p>
     </header>
 
     <main class="studio">
@@ -68,6 +68,17 @@
           </div>
           <div id="ficha-card" class="brief-card hidden"></div>
 
+          <nav class="modules" role="tablist" aria-label="Fases">
+            <button class="module active" data-module="atraer" role="tab"><b>Atraer</b><span>Contenido en redes</span></button>
+            <button class="module" data-module="contactar" role="tab"><b>Contactar</b><span>Clientes B2B y emails</span></button>
+            <button class="module" data-module="medir" role="tab"><b>Medir</b><span>Qué está pasando</span></button>
+          </nav>
+
+          <div id="agent-section" class="agent-section hidden">
+            <ol id="agent-steps" class="agent-steps"></ol>
+          </div>
+
+          <div id="mod-atraer">
           <div class="orders">
             <div class="order">
               <div class="order-title">Calendario de contenido</div>
@@ -114,10 +125,6 @@
             </div>
           </div>
 
-          <div id="agent-section" class="agent-section hidden">
-            <ol id="agent-steps" class="agent-steps"></ol>
-          </div>
-
           <nav class="tabs" role="tablist">
             <button class="tab" data-tab="calendar" role="tab">Calendario <span id="count-calendar" class="count">0</span></button>
             <button class="tab active" data-tab="pending" role="tab">Pendientes <span id="count-pending" class="count">0</span></button>
@@ -125,6 +132,45 @@
             <button class="tab" data-tab="discarded" role="tab">Descartadas <span id="count-discarded" class="count">0</span></button>
           </nav>
           <div id="piece-list" class="piece-list"></div>
+          </div>
+
+          <div id="mod-contactar" class="hidden">
+            <div class="orders single">
+              <div class="order">
+                <div class="order-title">Buscar clientes</div>
+                <p class="hint">El agente busca negocios reales que encajen con la ficha y redacta el primer email a cada uno, apoyándose en el contenido que hayas aprobado.</p>
+                <div class="order-row">
+                  <input type="text" id="pros-zone" placeholder="Zona: Madrid centro, Valladolid…" />
+                  <select id="pros-type" aria-label="Tipo de cliente">
+                    <option value="">Lo que mejor encaje</option>
+                    <option value="restaurantes">Restaurantes</option>
+                    <option value="hoteles">Hoteles</option>
+                    <option value="vinotecas y tiendas gourmet">Vinotecas y tiendas</option>
+                    <option value="distribuidores">Distribuidores</option>
+                  </select>
+                  <select id="pros-count" aria-label="Cuántos">
+                    <option value="3">3</option>
+                    <option value="5" selected>5</option>
+                    <option value="8">8</option>
+                  </select>
+                </div>
+                <button id="pros-btn" class="btn-primary">Buscar y redactar</button>
+              </div>
+            </div>
+
+            <nav class="tabs" role="tablist">
+              <button class="ptab active" data-ptab="pending" role="tab">Pendientes <span id="pcount-pending" class="count">0</span></button>
+              <button class="ptab" data-ptab="approved" role="tab">Listos para enviar <span id="pcount-approved" class="count">0</span></button>
+              <button class="ptab" data-ptab="sent" role="tab">Enviados <span id="pcount-sent" class="count">0</span></button>
+              <button class="ptab" data-ptab="discarded" role="tab">Descartados <span id="pcount-discarded" class="count">0</span></button>
+              <button id="export-csv-btn" class="btn-secondary btn-sm tab-action">Exportar CSV</button>
+            </nav>
+            <div id="prospect-list" class="piece-list"></div>
+          </div>
+
+          <div id="mod-medir" class="hidden">
+            <div id="metrics"></div>
+          </div>
         </div>
 
         <!-- New-company research log -->

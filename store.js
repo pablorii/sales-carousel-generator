@@ -12,9 +12,12 @@ const Store = (() => {
   function load() {
     try {
       const raw = JSON.parse(localStorage.getItem(STORE_KEY));
-      if (raw && Array.isArray(raw.companies) && Array.isArray(raw.pieces)) return raw;
+      if (raw && Array.isArray(raw.companies) && Array.isArray(raw.pieces)) {
+        raw.prospects = Array.isArray(raw.prospects) ? raw.prospects : [];
+        return raw;
+      }
     } catch { /* corrupt or missing */ }
-    return { version: 1, companies: [], pieces: [], activeCompanyId: null };
+    return { version: 1, companies: [], pieces: [], prospects: [], activeCompanyId: null };
   }
 
   function save() {
@@ -47,6 +50,7 @@ const Store = (() => {
     removeCompany(id) {
       data.companies = data.companies.filter(c => c.id !== id);
       data.pieces    = data.pieces.filter(p => p.companyId !== id);
+      data.prospects = data.prospects.filter(p => p.companyId !== id);
       if (data.activeCompanyId === id) data.activeCompanyId = data.companies[0]?.id || null;
       save();
     },
@@ -78,6 +82,34 @@ const Store = (() => {
       save();
     },
 
+    // ── Prospects (B2B clients to contact), also per company ──
+    prospects(companyId, status) {
+      return data.prospects
+        .filter(p => p.companyId === companyId && (!status || [].concat(status).includes(p.status)))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    },
+
+    prospect: (id) => data.prospects.find(p => p.id === id) || null,
+
+    addProspect(companyId, fields) {
+      if (!this.company(companyId)) throw new Error('Empresa no encontrada.');
+      const prospect = { id: uid('cli'), companyId, createdAt: new Date().toISOString(), status: 'draft', asunto: '', cuerpo: '', ...fields };
+      data.prospects.push(prospect);
+      save();
+      return prospect;
+    },
+
+    updateProspect(id, fields) {
+      const p = this.prospect(id);
+      if (p) { Object.assign(p, fields); save(); }
+      return p;
+    },
+
+    removeProspect(id) {
+      data.prospects = data.prospects.filter(p => p.id !== id);
+      save();
+    },
+
     // Topics this company already has, so the planner does not repeat them.
     recentTopics(companyId, limit = 20) {
       return this.pieces(companyId, ['draft', 'approved', 'published']).slice(0, limit).map(p => p.tema);
@@ -90,7 +122,7 @@ const Store = (() => {
       if (!incoming || !Array.isArray(incoming.companies) || !Array.isArray(incoming.pieces)) {
         throw new Error('El archivo no es una copia de VineReach Studio.');
       }
-      data = { version: 1, activeCompanyId: incoming.companies[0]?.id || null, ...incoming };
+      data = { version: 1, activeCompanyId: incoming.companies[0]?.id || null, prospects: [], ...incoming };
       save();
     },
 
@@ -101,6 +133,9 @@ const Store = (() => {
         if (p.status === 'writing') { p.status = p.slides.length ? 'draft' : 'failed'; changed = true; }
       });
       data.pieces = data.pieces.filter(p => p.status !== 'failed');
+      data.prospects.forEach(p => {
+        if (p.status === 'writing') { p.status = 'draft'; changed = true; }
+      });
       if (changed) save();
     },
   };

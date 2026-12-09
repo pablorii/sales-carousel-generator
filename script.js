@@ -16,7 +16,9 @@ const STATUS_GROUPS   = {
 };
 
 let busy = false;           // one agent task at a time
+let currentModule = 'atraer';
 let currentTab = 'pending';
+let currentPTab = 'pending';
 let showNewCompany = false;
 
 // ── DOM refs ───────────────────────────────────────────────────────────────
@@ -39,6 +41,15 @@ const agentSteps    = $('agent-steps');
 const pieceList     = $('piece-list');
 const planBtn       = $('plan-btn');
 const oneBtn        = $('one-btn');
+const prosBtn       = $('pros-btn');
+const prospectList  = $('prospect-list');
+
+const PROSPECT_GROUPS = {
+  pending:   ['writing', 'draft'],
+  approved:  ['approved'],
+  sent:      ['sent', 'replied'],
+  discarded: ['discarded'],
+};
 
 // ── Init ───────────────────────────────────────────────────────────────────
 (function init() {
@@ -77,6 +88,16 @@ const oneBtn        = $('one-btn');
     currentTab = tab.dataset.tab;
     renderPieces();
   }));
+  document.querySelectorAll('.ptab').forEach(tab => tab.addEventListener('click', () => {
+    currentPTab = tab.dataset.ptab;
+    renderProspects();
+  }));
+  document.querySelectorAll('.module').forEach(m => m.addEventListener('click', () => {
+    currentModule = m.dataset.module;
+    renderModule();
+  }));
+  prosBtn.addEventListener('click', runProspects);
+  $('export-csv-btn').addEventListener('click', exportProspectsCSV);
 
   $('export-data-btn').addEventListener('click', () => {
     saveBlob(new Blob([Store.exportJSON()], { type: 'application/json' }), `vinereach-studio-${new Date().toISOString().slice(0, 10)}.json`);
@@ -119,12 +140,13 @@ function updateButtons() {
   researchBtn.disabled = busy || !ai || !fuenteInput.value.trim();
   planBtn.disabled = busy || !ai;
   oneBtn.disabled  = busy || !ai;
-  [researchBtn, planBtn, oneBtn].forEach(b => b.title = ai ? '' : 'Añade tu API key para usar el agente');
+  prosBtn.disabled = busy || !ai;
+  [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.title = ai ? '' : 'Añade tu API key para usar el agente');
 }
 
 function setBusy(on) {
   busy = on;
-  [researchBtn, planBtn, oneBtn].forEach(b => b.classList.toggle('loading', on && b.dataset.running === '1'));
+  [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.classList.toggle('loading', on && b.dataset.running === '1'));
   updateButtons();
 }
 
@@ -147,14 +169,26 @@ function render() {
   $('net-instagram').checked = company.redes.includes('instagram');
   $('net-tiktok').checked    = company.redes.includes('tiktok');
   $('net-linkedin').checked  = company.redes.includes('linkedin');
-  renderPieces();
+  $('pros-zone').value = '';
+  $('pros-zone').placeholder = `Zona: ${company.ficha.ubicacion || 'Madrid centro, Valladolid…'}`;
+  renderModule();
+}
+
+function renderModule() {
+  document.querySelectorAll('.module').forEach(m => m.classList.toggle('active', m.dataset.module === currentModule));
+  for (const mod of ['atraer', 'contactar', 'medir']) {
+    $(`mod-${mod}`).classList.toggle('hidden', mod !== currentModule);
+  }
+  if (currentModule === 'atraer') renderPieces();
+  if (currentModule === 'contactar') renderProspects();
+  if (currentModule === 'medir') renderMetrics();
 }
 
 function renderCompanyList() {
   const active = Store.active();
   companyList.innerHTML = '';
   for (const c of Store.companies()) {
-    const pending = Store.pieces(c.id, ['draft', 'writing']).length;
+    const pending = Store.pieces(c.id, ['draft', 'writing']).length + Store.prospects(c.id, ['draft', 'writing']).length;
     const li = document.createElement('li');
     const btn = document.createElement('button');
     btn.className = 'company-item' + (active && c.id === active.id && !showNewCompany ? ' active' : '');
@@ -443,6 +477,7 @@ function createCompany() {
       working.textContent = `Ficha de ${ficha.nombre} lista`;
       working.dataset.state = 'done';
       Store.addCompany({ fuente, ficha });
+      currentModule = 'atraer';
       fuenteInput.value = '';
       showNewCompany = false;
       render();
@@ -592,6 +627,273 @@ function revisePiece(pieceId, instrucciones) {
   });
 }
 
+// ── Contactar: prospects and first emails ──────────────────────────────────
+function renderProspects() {
+  const company = Store.active();
+  if (!company) return;
+  for (const [tab, statuses] of Object.entries(PROSPECT_GROUPS)) {
+    $(`pcount-${tab}`).textContent = Store.prospects(company.id, statuses).length;
+  }
+  document.querySelectorAll('.ptab').forEach(t => t.classList.toggle('active', t.dataset.ptab === currentPTab));
+
+  const items = Store.prospects(company.id, PROSPECT_GROUPS[currentPTab]);
+  prospectList.innerHTML = '';
+  if (!items.length) {
+    prospectList.innerHTML = `<p class="empty">${{
+      pending:   'No hay clientes pendientes. Pide al agente que busque en una zona.',
+      approved:  'Aprueba un email para tenerlo aquí, listo para enviar.',
+      sent:      'Cuando marques un email como enviado aparecerá aquí.',
+      discarded: 'No hay clientes descartados.',
+    }[currentPTab]}</p>`;
+    return;
+  }
+  items.forEach(p => prospectList.appendChild(prospectCard(p, company)));
+}
+
+function refreshProspectCard(prospect) {
+  const old = prospectList.querySelector(`[data-prospect="${prospect.id}"]`);
+  if (old && Store.active()?.id === prospect.companyId) old.replaceWith(prospectCard(prospect, Store.company(prospect.companyId)));
+}
+
+function prospectCard(p, company) {
+  const card = document.createElement('article');
+  card.className = 'piece prospect';
+  card.dataset.prospect = p.id;
+  const statusLabel = {
+    writing: 'Redactando…', draft: 'Pendiente', approved: 'Listo', sent: 'Enviado',
+    replied: 'Ha respondido', discarded: 'Descartado',
+  }[p.status];
+  const link = (url, text) => url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : '';
+
+  card.innerHTML = `
+<div class="piece-head">
+  <div class="piece-tags">
+    <span class="pill">${esc(p.tipo)}</span>
+    ${p.zona ? `<span class="pill">${esc(p.zona)}</span>` : ''}
+    <span class="pill status-${p.status === 'replied' ? 'approved' : p.status}">${statusLabel}</span>
+  </div>
+  <h3 class="piece-title">${esc(p.nombre)}</h3>
+  <p class="piece-goal">${esc(p.porQue)}</p>
+  <p class="prospect-meta">
+    ${p.email ? `✉ ${esc(p.email)}` : '<span class="muted">Sin email publicado</span>'}
+    ${p.telefono ? ` · ☎ ${esc(p.telefono)}` : ''}
+    ${p.web ? ` · ${link(p.web, shortUrl(p.web))}` : ''}
+    ${p.fuente && p.fuente !== p.web ? ` · ${link(p.fuente, 'fuente')}` : ''}
+  </p>
+</div>
+<div class="email">
+  ${p.status === 'writing' && !p.cuerpo ? '<p class="muted">Redactando el email…</p>' : `
+  <div class="email-subject"><span class="muted">Asunto:</span> ${esc(p.asunto)}</div>
+  <pre class="caption-box">${esc(p.cuerpo)}</pre>
+  ${p.contenidoReferido ? `<p class="hint">Menciona el contenido: «${esc(p.contenidoReferido)}»</p>` : ''}`}
+</div>
+<div class="piece-actions"></div>
+<div class="revise hidden">
+  <input type="text" placeholder="Qué cambiar: más corto, propón una cata, menciona el menú degustación…" />
+  <button class="btn-secondary btn-sm">Enviar al agente</button>
+</div>`;
+
+  const actions = card.querySelector('.piece-actions');
+  const add = (label, handler, cls = '') => {
+    const b = document.createElement('button');
+    b.className = `btn-secondary btn-sm ${cls}`;
+    b.textContent = label;
+    b.disabled = p.status === 'writing';
+    b.addEventListener('click', () => handler(b));
+    actions.appendChild(b);
+  };
+  const set = (status) => () => { Store.updateProspect(p.id, { status, [`${status}At`]: new Date().toISOString() }); renderProspects(); renderCompanyList(); };
+
+  if (p.status === 'draft' || p.status === 'writing') {
+    add('Aprobar', set('approved'), 'btn-highlight');
+    add('Pedir cambios', () => { card.querySelector('.revise').classList.toggle('hidden'); card.querySelector('.revise input').focus(); });
+    add('Descartar', set('discarded'));
+  } else if (p.status === 'approved') {
+    add('Abrir en mi correo', () => { window.location.href = mailtoLink(p); }, 'btn-highlight');
+    add('Copiar email', (b) => copyText(`Asunto: ${p.asunto}\n\n${p.cuerpo}`, b));
+    add('Marcar enviado', set('sent'));
+    add('Volver a pendientes', set('draft'));
+  } else if (p.status === 'sent') {
+    add('Ha respondido', set('replied'), 'btn-highlight');
+    add('Copiar email', (b) => copyText(`Asunto: ${p.asunto}\n\n${p.cuerpo}`, b));
+  } else if (p.status === 'replied') {
+    add('Copiar email', (b) => copyText(`Asunto: ${p.asunto}\n\n${p.cuerpo}`, b));
+  } else {
+    add('Recuperar', set('draft'));
+    add('Borrar', () => { Store.removeProspect(p.id); renderProspects(); });
+  }
+
+  const revise = card.querySelector('.revise');
+  const send = () => {
+    const text = revise.querySelector('input').value.trim();
+    if (text) reviseOutreach(p.id, text);
+  };
+  revise.querySelector('button').addEventListener('click', send);
+  revise.querySelector('input').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+  return card;
+}
+
+function mailtoLink(p) {
+  const to = p.email || '';   // validated in findProspects: no spaces or separators
+  return `mailto:${to}?subject=${encodeURIComponent(p.asunto)}&body=${encodeURIComponent(p.cuerpo)}`;
+}
+
+function approvedContent(companyId) {
+  return Store.pieces(companyId, ['approved', 'published']).slice(-8)
+    .map(c => ({ formato: FORMAT_LABEL[c.formato], red: NET_LABEL[c.red], tema: c.tema }));
+}
+
+function runProspects() {
+  const company = Store.active();
+  if (!company) return;
+  runTask(prosBtn, async () => {
+    const apiKey = getApiKey();
+    agentSteps.innerHTML = '';
+    agentSection.classList.remove('hidden');
+    currentPTab = 'pending';
+
+    const zona = $('pros-zone').value.trim() || company.ficha.ubicacion || '';
+    const searching = logTo(agentSteps, `Buscando clientes para ${company.ficha.nombre}${zona ? ` en ${zona}` : ''}…`, 'active');
+    const found = await findProspects(company.ficha, {
+      zona,
+      tipo: $('pros-type').value,
+      cantidad: Number($('pros-count').value),
+      excluir: Store.prospects(company.id).map(p => p.nombre),
+    }, apiKey, {
+      onStep: (text) => { const li = logTo(agentSteps, text); searching.before(li); },
+    });
+    searching.textContent = found.length ? `${found.length} clientes encontrados` : 'No he encontrado clientes nuevos en esa zona';
+    searching.dataset.state = 'done';
+    if (!found.length) return;
+
+    const queued = found.map(f => Store.addProspect(company.id, { ...f, status: 'writing' }));
+    renderProspects();
+    renderCompanyList();
+
+    const content = approvedContent(company.id);
+    for (const [i, prospect] of queued.entries()) {
+      const step = logTo(agentSteps, `Redactando ${i + 1} de ${queued.length}: ${prospect.nombre}`, 'active');
+      try {
+        const email = await writeOutreach(company.ficha, prospect, content, apiKey);
+        Store.updateProspect(prospect.id, { ...email, status: 'draft' });
+        step.dataset.state = 'done';
+      } catch (err) {
+        Store.updateProspect(prospect.id, { status: 'draft' });
+        step.textContent += ` (${err.message})`;
+        step.dataset.state = 'error';
+      }
+      refreshProspectCard(Store.prospect(prospect.id));
+      renderCompanyList();
+    }
+    renderProspects();
+    logTo(agentSteps, 'Emails listos en Pendientes para que los revises');
+  });
+}
+
+function reviseOutreach(id, instrucciones) {
+  const p = Store.prospect(id);
+  const company = p && Store.company(p.companyId);
+  if (!p || !company) return;
+  if (!getApiKey()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
+  runTask(prosBtn, async () => {
+    agentSteps.innerHTML = '';
+    agentSection.classList.remove('hidden');
+    const step = logTo(agentSteps, `Reescribiendo el email a ${p.nombre}`, 'active');
+    const backup = { asunto: p.asunto, cuerpo: p.cuerpo, status: p.status };
+    Store.updateProspect(id, { status: 'writing' });
+    refreshProspectCard(Store.prospect(id));
+    try {
+      const email = await writeOutreach(company.ficha, p, approvedContent(company.id), getApiKey(), {
+        revision: { instrucciones, anterior: `Asunto: ${backup.asunto}\n${backup.cuerpo}` },
+      });
+      Store.updateProspect(id, { ...email, status: 'draft' });
+      step.dataset.state = 'done';
+    } catch (err) {
+      Store.updateProspect(id, backup);
+      step.dataset.state = 'error';
+      throw err;
+    } finally {
+      renderProspects();
+    }
+  });
+}
+
+function exportProspectsCSV() {
+  const company = Store.active();
+  if (!company) return;
+  const rows = Store.prospects(company.id).filter(p => p.status !== 'discarded');
+  if (!rows.length) return showError('No hay clientes que exportar todavía.');
+  const cols = ['nombre', 'tipo', 'zona', 'email', 'telefono', 'web', 'status', 'asunto', 'cuerpo', 'porQue'];
+  const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csv = [cols.join(','), ...rows.map(r => cols.map(c => cell(r[c])).join(','))].join('\n');
+  saveBlob(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }), `${slugify(company.ficha.nombre)}-clientes.csv`);
+}
+
+// ── Medir ──────────────────────────────────────────────────────────────────
+function renderMetrics() {
+  const company = Store.active();
+  if (!company) return;
+  const pieces = Store.pieces(company.id).filter(p => p.status !== 'discarded');
+  const pros   = Store.prospects(company.id).filter(p => p.status !== 'discarded');
+  const count  = (list, statuses) => list.filter(x => statuses.includes(x.status)).length;
+
+  const approvedPieces = count(pieces, ['approved', 'published']);
+  const published      = count(pieces, ['published']);
+  const sent           = count(pros, ['sent', 'replied']);
+  const replied        = count(pros, ['replied']);
+  const rate           = sent ? Math.round((replied / sent) * 100) : 0;
+
+  const today = isoDate(new Date());
+  const next = pieces
+    .filter(p => ['draft', 'approved'].includes(p.status) && p.fecha && p.fecha >= today)
+    .sort(bySchedule)[0];
+
+  const tally = (list, key, labels) => {
+    const t = {};
+    list.forEach(x => { t[x[key]] = (t[x[key]] || 0) + 1; });
+    return Object.entries(t).map(([k, n]) => `<li><span>${esc(labels[k] || k)}</span><b>${n}</b></li>`).join('') || '<li class="muted">—</li>';
+  };
+
+  const funnel = [
+    ['Clientes encontrados', pros.length],
+    ['Emails aprobados', count(pros, ['approved', 'sent', 'replied'])],
+    ['Enviados', sent],
+    ['Han respondido', replied],
+  ];
+  const max = Math.max(1, ...funnel.map(f => f[1]));
+
+  $('metrics').innerHTML = `
+<div class="kpis">
+  <div class="kpi"><b>${pieces.length}</b><span>piezas creadas</span></div>
+  <div class="kpi"><b>${approvedPieces}</b><span>aprobadas</span></div>
+  <div class="kpi"><b>${published}</b><span>publicadas</span></div>
+  <div class="kpi"><b>${sent}</b><span>emails enviados</span></div>
+  <div class="kpi"><b>${rate}%</b><span>tasa de respuesta</span></div>
+</div>
+
+<div class="metric-grid">
+  <section class="metric-box">
+    <h3>Embudo de contacto</h3>
+    ${funnel.map(([label, n]) => `
+    <div class="bar-row"><span>${label}</span><div class="bar"><i style="width:${(n / max) * 100}%"></i></div><b>${n}</b></div>`).join('')}
+  </section>
+  <section class="metric-box">
+    <h3>Contenido por formato</h3>
+    <ul class="tally">${tally(pieces, 'formato', FORMAT_LABEL)}</ul>
+    <h3>Por red</h3>
+    <ul class="tally">${tally(pieces, 'red', NET_LABEL)}</ul>
+  </section>
+  <section class="metric-box">
+    <h3>Próxima publicación</h3>
+    ${next ? `<p><b>${esc(formatDay(next.fecha, true))}</b> a las ${esc(next.hora)}</p>
+      <p>${FORMAT_LABEL[next.formato]} en ${NET_LABEL[next.red]}: ${esc(next.tema)}</p>
+      <p class="hint">${next.status === 'draft' ? 'Aún está pendiente de aprobar.' : 'Aprobada y lista.'}</p>`
+      : '<p class="muted">Nada programado. Pide un calendario en Atraer.</p>'}
+  </section>
+</div>
+<p class="hint">Las cifras salen de lo que marcas en el Studio (aprobado, publicado, enviado, respondido). La prospección semanal automática tiene su propio <a href="dashboard/" target="_blank" rel="noopener">dashboard público</a>.</p>`;
+}
+
 // ── Downloads and clipboard ────────────────────────────────────────────────
 async function withBusyButton(btn, label, task) {
   const original = btn.textContent;
@@ -675,7 +977,7 @@ function seedDemoCompany() {
   const s = (theme, tag, headline, body, extra = {}) => ({ theme, tag, headline, body, bullets: null, cta: null, sticker: null, visual: '', ...extra });
 
   Store.addPiece(company.id, {
-    formato: 'carousel', red: 'linkedin', status: 'draft', campana,
+    formato: 'carousel', red: 'linkedin', status: 'approved', campana,
     fecha: day(1), hora: '09:30', motivoHora: 'Dueños de restaurante revisan LinkedIn antes del servicio',
     tema: 'Por qué tu carta necesita un tinto con historia',
     objetivo: 'Conseguir que restaurantes pidan muestras',
@@ -693,8 +995,8 @@ function seedDemoCompany() {
   });
 
   Store.addPiece(company.id, {
-    formato: 'post', red: 'instagram', status: 'draft',
-    fecha: day(2), hora: '20:30', motivoHora: 'Momento de más uso de Instagram entre semana',
+    formato: 'post', red: 'instagram', status: 'published',
+    fecha: day(-2), hora: '20:30', motivoHora: 'Momento de más uso de Instagram entre semana',
     tema: 'Vendimia de viñas viejas',
     objetivo: 'Conectar con enoturistas',
     angulo: 'El trabajo a mano detrás de cada botella',
@@ -734,6 +1036,24 @@ function seedDemoCompany() {
     ],
     caption: 'De la cepa a tu mesa de Navidad 🎄🍷 ¿Ya sabes qué vas a abrir?',
     hashtags: ['#vino', '#navidad', '#bodega', '#winetok'],
+  });
+
+  Store.addProspect(company.id, {
+    nombre: 'Restaurante La Encina (ficticio)', tipo: 'restaurante', zona: 'Madrid, Chamberí',
+    web: null, email: null, telefono: null, fuente: null, status: 'draft',
+    porQue: 'Cocina castellana de producto con carta de vinos corta centrada en Ribera.',
+    gancho: 'Su cordero asado al horno de leña es el plato más pedido.',
+    asunto: 'Un reserva para vuestro cordero de leña',
+    cuerpo: 'Hola,\n\nVuestro cordero de leña pide un tinto que aguante la grasa y el romero. Somos Bodega Ejemplo, en Ribera del Duero, y hacemos un reserva de viñas viejas que va justo por ahí.\n\nOs propongo pasar 15 minutos un martes por la mañana con dos botellas para que lo prueben tú y tu jefe de sala. Si queréis ver antes cómo trabajamos, te dejo el carrusel donde lo contamos.\n\n¿Te va bien la semana que viene?\n\n[Tu nombre]\nBodega Ejemplo',
+    contenidoReferido: 'Por qué tu carta necesita un tinto con historia',
+  });
+  Store.addProspect(company.id, {
+    nombre: 'Hotel Ribera Plaza (ficticio)', tipo: 'hotel', zona: 'Valladolid',
+    web: null, email: null, telefono: null, fuente: null, status: 'approved',
+    porQue: 'Hotel boutique con restaurante propio y paquetes de enoturismo.',
+    gancho: 'Ofrece escapadas de fin de semana con visita a bodegas.',
+    asunto: 'Una visita más para vuestras escapadas',
+    cuerpo: 'Hola,\n\nHe visto que vuestras escapadas incluyen visita a bodegas. Nosotros abrimos los sábados con una cata entre barricas, a 20 minutos del hotel.\n\nPodemos ofrecer a vuestros huéspedes la visita y tener nuestro crianza en vuestra carta. ¿Te mando la tarifa para hostelería?\n\n[Tu nombre]\nBodega Ejemplo',
   });
 
   Store.setActive(company.id);

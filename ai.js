@@ -1,6 +1,6 @@
 // ── VineReach content agent ────────────────────────────────────────────────
 //
-// Three steps on the Anthropic Messages API, called straight from the browser
+// Content in three steps on the Anthropic Messages API, called straight from the browser
 // with the user's own key:
 //
 //   1. researchCompany()  Reads the company's website and searches the web
@@ -10,6 +10,9 @@
 //                         or story, for Instagram or LinkedIn, and their plan.
 //   3. writePiece()       Writes a piece from its plan. It answers in JSON
 //                         Lines, so each slide shows up as soon as it is ready.
+//
+// And for outreach: findProspects() searches the web for B2B clients that fit
+// the profile, and writeOutreach() drafts the first email to each one.
 
 const CLAUDE_MODEL   = 'claude-opus-5-5';
 const CLAUDE_API_URL = 'https://api.anthropic.com/v1/messages';
@@ -154,18 +157,17 @@ Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y
   "fuentes": ["URLs consultadas"]
 }`;
 
-/**
- * Researches a company and returns its profile ("ficha"). onStep(text) reports progress.
- */
-async function researchCompany(fuente, apiKey, { onStep } = {}) {
-  const messages = [{ role: 'user', content: `Empresa: ${fuente}` }];
+// Runs a request with the server-side web tools until the model finishes,
+// resuming pause_turn, and returns the final text. onStep reports each search.
+async function runWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, effort = 'medium' }, apiKey, onStep) {
+  const messages = [{ role: 'user', content: userText }];
   const body = {
     max_tokens: 16000,
-    output_config: { effort: 'medium' },
-    system: RESEARCH_SYSTEM,
+    output_config: { effort },
+    system,
     tools: [
-      { type: 'web_fetch_20260318',  name: 'web_fetch',  max_uses: 3 },
-      { type: 'web_search_20260318', name: 'web_search', max_uses: 4 },
+      { type: 'web_fetch_20260318',  name: 'web_fetch',  max_uses: maxFetch },
+      { type: 'web_search_20260318', name: 'web_search', max_uses: maxSearch },
     ],
   };
 
@@ -190,13 +192,19 @@ async function researchCompany(fuente, apiKey, { onStep } = {}) {
   }
 
   if (message.stop_reason === 'pause_turn') {
-    throw new Error('La investigación se alargó demasiado. Prueba con la URL de la página principal.');
+    throw new Error('La búsqueda se alargó demasiado. Prueba a acotarla.');
   }
   if (message.stop_reason === 'refusal') {
-    throw new Error('Claude no ha querido investigar esta fuente. Prueba con otra URL o una descripción.');
+    throw new Error('Claude no ha querido hacer esta búsqueda. Prueba con otros datos.');
   }
+  return message.content.filter(b => b.type === 'text').map(b => b.text).join('');
+}
 
-  const text = message.content.filter(b => b.type === 'text').map(b => b.text).join('');
+/**
+ * Researches a company and returns its profile ("ficha"). onStep(text) reports progress.
+ */
+async function researchCompany(fuente, apiKey, { onStep } = {}) {
+  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText: `Empresa: ${fuente}` }, apiKey, onStep);
   const ficha = extractJsonObject(text);
   if (!ficha || !ficha.nombre) throw new Error('El agente no devolvió una ficha válida. Vuelve a intentarlo.');
   for (const key of ['publicos', 'productos', 'datos', 'temas', 'fuentes']) {
@@ -441,6 +449,116 @@ function stripTags(html) {
   const el = document.createElement('div');
   el.innerHTML = String(html || '');
   return el.textContent;
+}
+
+// ── Contact: find prospects and write first emails ─────────────────────────
+const PROSPECT_SYSTEM = `Eres el agente de prospección de VineReach. Buscas clientes B2B para una empresa a partir de su ficha: restaurantes, hoteles, vinotecas, tiendas gourmet o distribuidores que encajen con lo que vende.
+
+Cómo trabajar:
+- Usa web_search para encontrar negocios reales en la zona indicada. Puedes leer sus webs con web_fetch para conocerlos mejor.
+- Elige los que mejor encajan (tipo de cocina, nivel de precio, carta de vinos, estilo) y explica por qué.
+- Solo negocios, nunca particulares. No inventes nada: el email o el teléfono solo si aparecen publicados en su web o ficha pública; si no, null.
+- No repitas los negocios de la lista de excluidos.
+
+Cuando termines, responde SOLO con un objeto JSON, sin markdown:
+{"prospectos": [{"nombre": "...", "tipo": "restaurante|hotel|vinoteca|tienda|distribuidor", "zona": "barrio o ciudad", "web": "URL o null", "email": "email publicado o null", "telefono": "teléfono publicado o null", "por_que": "por qué encaja, máximo 25 palabras", "gancho": "un detalle concreto y verificable del negocio para personalizar el email, máximo 20 palabras", "fuente": "URL donde lo has visto"}]}`;
+
+/**
+ * Finds prospects for a company. request: { zona, tipo, cantidad, excluir[] }
+ */
+async function findProspects(ficha, request, apiKey, { onStep } = {}) {
+  const userText = [
+    describeFicha(ficha),
+    '',
+    `Zona: ${request.zona || ficha.ubicacion || 'España'}`,
+    `Tipo de cliente: ${request.tipo || 'el que mejor encaje'}`,
+    `Cuántos: ${request.cantidad}`,
+    request.excluir.length ? `Excluidos (ya están en la lista): ${request.excluir.join('; ')}` : '',
+  ].filter(Boolean).join('\n');
+
+  const text = await runWebAgent({ system: PROSPECT_SYSTEM, userText, maxFetch: 4, maxSearch: 5 }, apiKey, onStep);
+  const result = extractJsonObject(text);
+  if (!result || !Array.isArray(result.prospectos)) {
+    throw new Error('El agente no devolvió una lista de clientes válida. Vuelve a intentarlo.');
+  }
+  const seen = new Set(request.excluir.map(normName));
+  return result.prospectos
+    .filter(p => p && p.nombre && !seen.has(normName(p.nombre)) && seen.add(normName(p.nombre)))
+    .slice(0, request.cantidad)
+    .map(p => ({
+      nombre:   String(p.nombre),
+      tipo:     String(p.tipo || 'restaurante'),
+      zona:     String(p.zona || ''),
+      web:      validUrl(p.web),
+      email:    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email || '') ? p.email : null,
+      telefono: p.telefono ? String(p.telefono) : null,
+      porQue:   String(p.por_que || ''),
+      gancho:   String(p.gancho || ''),
+      fuente:   validUrl(p.fuente),
+    }));
+}
+
+function normName(name) {
+  return String(name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function validUrl(url) {
+  return /^https?:\/\/\S+$/.test(url || '') ? url : null;
+}
+
+const OUTREACH_SYSTEM = `Eres el comercial de una empresa del sector del vino y la alimentación en España. Escribes el primer email a un posible cliente B2B.
+
+Reglas:
+- Máximo 120 palabras en el cuerpo. Trato de tú, cercano y profesional, como se habla en hostelería.
+- Empieza por el detalle concreto del negocio (el gancho). Nada de «espero que estés bien» ni frases de plantilla.
+- Una sola propuesta concreta y fácil de aceptar (muestras, una cata de 15 minutos, la tarifa para hostelería).
+- Si te dan contenido aprobado de la empresa que encaje, menciónalo como algo que puede ver (p. ej. «te dejo el carrusel donde lo contamos»). Si no encaja ninguno, no lo menciones.
+- Usa solo datos de la ficha. No inventes premios, precios ni clientes.
+- Firma con «[Tu nombre]» y el nombre de la empresa.
+
+Responde SOLO con un objeto JSON, sin markdown:
+{"asunto": "máximo 8 palabras, sin mayúsculas gritonas", "cuerpo": "el email, con \\n para los saltos de línea", "contenido_referido": "tema de la pieza mencionada o null"}`;
+
+/**
+ * Writes the first email to a prospect. revision: { instrucciones, anterior }.
+ */
+async function writeOutreach(ficha, prospect, content, apiKey, { revision } = {}) {
+  const lines = [
+    describeFicha(ficha),
+    '',
+    `Cliente: ${prospect.nombre} (${prospect.tipo}${prospect.zona ? ', ' + prospect.zona : ''})`,
+    `Por qué encaja: ${prospect.porQue}`,
+    `Gancho: ${prospect.gancho}`,
+    content.length
+      ? `Contenido aprobado de la empresa:\n${content.map(c => `- ${c.formato} en ${c.red}: ${c.tema}`).join('\n')}`
+      : 'Contenido aprobado: ninguno todavía.',
+  ];
+  if (revision) {
+    lines.push('', `Versión anterior:\n${revision.anterior}`, '', `Cambios que pide el cliente: ${revision.instrucciones}`);
+  }
+
+  const response = await callClaude({
+    max_tokens: 4000,
+    output_config: { effort: 'low' },
+    system: OUTREACH_SYSTEM,
+    messages: [{ role: 'user', content: lines.join('\n') }],
+  }, apiKey);
+
+  let text = '';
+  let stopReason = null;
+  await readSSE(response, (ev) => {
+    if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') text += ev.delta.text;
+    else if (ev.type === 'message_delta' && ev.delta?.stop_reason) stopReason = ev.delta.stop_reason;
+  });
+  if (stopReason === 'refusal') throw new Error('Claude no ha querido escribir este email.');
+
+  const email = extractJsonObject(text);
+  if (!email || !email.cuerpo) throw new Error('El agente no devolvió un email válido.');
+  return {
+    asunto: String(email.asunto || ''),
+    cuerpo: String(email.cuerpo),
+    contenidoReferido: email.contenido_referido ? String(email.contenido_referido) : null,
+  };
 }
 
 // ── Parsing and safety ─────────────────────────────────────────────────────
