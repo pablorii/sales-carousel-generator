@@ -543,6 +543,83 @@ textarea { resize: vertical; }
 .placeholder-icon.spinning { animation: spin 1.4s linear infinite; opacity: 0.6; }
 
 /* Preview in the same 4:5 format as the exported images */
-#carousel-wrapper .carousel-container,
-#carousel-wrapper .carousel-nav { max-width: 440px; margin-left: auto; margin-right: auto; }
-#carousel-wrapper .slide { aspect-ratio: 4 / 5; min-height: 0; }
+
+/* ── Studio layout ── */
+main.studio { grid-template-columns: 280px 1fr; align-items: start; }
+@media (max-width: 860px) { main.studio { grid-template-columns: 1fr; } }
+
+.sidebar { position: sticky; top: 1rem; }
+.side-title { font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 0.6rem; }
+.company-list { list-style: none; display: flex; flex-direction: column; gap: 4px; margin-bottom: 0.8rem; }
+.company-item {
+  width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;
+  background: none; border: 1px solid transparent; border-radius: 8px; color: var(--text);
+  padding: 0.55rem 0.7rem; font: inherit; font-size: 0.92rem; text-align: left; cursor: pointer;
+}
+.company-item:hover { background: var(--surface2); }
+.company-item.active { background: var(--surface2); border-color: var(--accent); }
+.demo-tag { font-style: normal; font-size: 0.7rem; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 0.3rem; margin-left: 0.3rem; }
+.count { font-size: 0.72rem; font-weight: 700; background: var(--accent); color: #fff; border-radius: 999px; padding: 0 0.45rem; min-width: 1.3rem; text-align: center; }
+.btn-secondary.full { width: 100%; margin-bottom: 1.2rem; }
+.side-footer { display: flex; gap: 1rem; margin-top: 0.4rem; }
+.file-link { display: inline; text-transform: none; letter-spacing: 0; font-weight: 400; margin: 0; }
+
+.workspace { min-height: 70vh; }
+.view-title { font-size: 1.35rem; font-weight: 700; margin-bottom: 0.3rem; }
+.btn-primary.narrow { width: auto; padding: 0.7rem 1.6rem; }
+.company-head { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; margin-bottom: 0.8rem; }
+.company-summary { color: var(--muted); font-size: 0.9rem; max-width: 640px; }
+.company-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
+.danger:hover { background: rgba(244,123,123,0.15); border-color: var(--error); color: var(--error); }
+#ficha-card { margin-bottom: 1rem; }
+
+.orders { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 1rem 0; }
+@media (max-width: 1100px) { .orders { grid-template-columns: 1fr; } }
+.order { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; display: flex; flex-direction: column; gap: 0.55rem; }
+.order-title { font-weight: 700; }
+.order .hint { margin: 0; }
+.order-row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+.order-row select { width: auto; flex: 1; }
+.order .btn-primary { margin-top: auto; }
+.check { display: flex; align-items: center; gap: 0.35rem; margin: 0; text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 0.88rem; color: var(--text); cursor: pointer; }
+
+.tabs { display: flex; gap: 0.3rem; border-bottom: 1px solid var(--border); margin: 1.2rem 0 1rem; }
+.tab { background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); font: inherit; font-weight: 600; padding: 0.6rem 0.9rem; cursor: pointer; display: flex; gap: 0.45rem; align-items: center; }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.tab .count { background: var(--surface2); color: var(--muted); }
+.tab.active .count { background: var(--accent); color: #fff; }
+
+.piece-list { display: flex; flex-direction: column; gap: 1rem; }
+.empty { color: var(--muted); text-align: center; padding: 2.5rem 1rem; }
+.piece { border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem; background: rgba(255,255,255,0.01); }
+.piece-tags { display: flex; gap: 0.35rem; flex-wrap: wrap; margin-bottom: 0.45rem; }
+.pill { font-size: 0.72rem; font-weight: 700; border-radius: 999px; padding: 0.12rem 0.6rem; background: var(--surface2); border: 1px solid var(--border); color: var(--muted); }
+.pill.net-instagram { color: #f2a0c7; border-color: rgba(242,160,199,0.35); }
+.pill.net-linkedin { color: #8cc4ff; border-color: rgba(140,196,255,0.35); }
+.pill.status-draft { color: #f5c66b; border-color: rgba(245,198,107,0.35); }
+.pill.status-writing { color: #a89af7; border-color: rgba(168,154,247,0.4); }
+.pill.status-approved, .pill.status-published { color: var(--success); border-color: rgba(107,219,158,0.35); }
+.piece-title { font-size: 1.05rem; font-weight: 700; }
+.piece-goal { color: var(--muted); font-size: 0.86rem; }
+.piece-body { display: grid; grid-template-columns: minmax(220px, 320px) 1fr; gap: 1.2rem; margin-top: 0.9rem; }
+@media (max-width: 760px) { .piece-body { grid-template-columns: 1fr; } }
+.piece-side { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; }
+.piece-side .caption-box { max-height: 220px; }
+.piece-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.revise { display: flex; gap: 0.4rem; }
+.revise input { flex: 1; }
+.visual-note { font-size: 0.76rem; color: var(--muted); margin-top: 0.4rem; min-height: 1.1em; }
+.placeholder.small { min-height: 200px; }
+
+/* Previews keep the export ratio: 4:5, or 9:16 for stories */
+.piece-preview .slide { aspect-ratio: 4 / 5; min-height: 0; padding: 1.4rem 1.5rem; }
+.piece-preview .fmt-story .slide { aspect-ratio: 9 / 16; }
+.piece-preview .fmt-story { max-width: 230px; margin: 0 auto; }
+.piece-preview .slide-headline { font-size: 1.15rem; margin-bottom: 0.6rem; }
+.piece-preview .slide-body, .piece-preview .slide-bullets li { font-size: 0.8rem; line-height: 1.5; }
+.piece-preview .slide-tag { font-size: 0.6rem; margin-bottom: 0.6rem; }
+.piece-preview .slide-cta-btn { font-size: 0.78rem; padding: 0.45rem 1rem; margin-top: 0.9rem; }
+.piece-preview .slide::before { width: 160px; height: 160px; top: -50px; right: -50px; }
+.slide-sticker { margin-top: 0.9rem; background: rgba(255,255,255,0.94); color: #1a1a23; border-radius: 12px; padding: 0.5rem 0.7rem; font-size: 0.78rem; font-weight: 600; }
+.piece-preview .carousel-nav { padding-top: 0.5rem; }
+.piece-preview .nav-btn { width: 30px; height: 30px; font-size: 0.85rem; }

@@ -4,7 +4,8 @@
 // browser, and the PDF and ZIP files are written by hand: no libraries.
 
 const EXPORT_W = 1080;
-const EXPORT_H = 1350;
+const EXPORT_H = 1350;   // 4:5, carousels and posts
+const STORY_H  = 1920;   // 9:16, stories
 const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 const ACCENT = '#a89af7';
 
@@ -68,7 +69,8 @@ function drawRichLine(ctx, line, x, y, color) {
 }
 
 // ── Slide → canvas ────────────────────────────────────────────────────────
-function renderSlideCanvas(slide, index, total, brand) {
+function renderSlideCanvas(slide, index, total, brand, formato) {
+  const EXPORT_H = formato === 'story' ? STORY_H : 1350;
   const canvas = document.createElement('canvas');
   canvas.width  = EXPORT_W;
   canvas.height = EXPORT_H;
@@ -119,7 +121,7 @@ function renderSlideCanvas(slide, index, total, brand) {
   const headH   = hLines.length * hLineH;
   const bodyH   = bodyLines.length * bLineH
                 + bulletBlocks.reduce((sum, b) => sum + b.length * bLineH + 24, 0);
-  const ctaH    = slide.cta ? 150 : 0;
+  const ctaH    = (slide.cta ? 150 : 0) + (slide.sticker ? 230 : 0);
   const gap     = bodyH ? 44 : 0;
   let y = Math.max(140, (EXPORT_H - (tagH + headH + gap + bodyH + ctaH)) / 2 - 30);
 
@@ -156,6 +158,20 @@ function renderSlideCanvas(slide, index, total, brand) {
     y += 24;
   }
 
+  if (slide.sticker) {
+    y += 60;
+    ctx.font = `600 36px ${FONT_STACK}`;
+    const sLines = wrapWords(ctx, richWords(slide.sticker), maxW - 80);
+    const boxH = sLines.length * 50 + 60;
+    ctx.fillStyle = 'rgba(255,255,255,0.94)';
+    ctx.beginPath();
+    ctx.roundRect ? ctx.roundRect(padX, y, maxW, boxH, 28) : ctx.rect(padX, y, maxW, boxH);
+    ctx.fill();
+    let sy = y + 30;
+    for (const line of sLines) { drawRichLine(ctx, line, padX + 40, sy, '#1a1a23'); sy += 50; }
+    y += boxH;
+  }
+
   if (slide.cta) {
     y += 50;
     ctx.font = `700 40px ${FONT_STACK}`;
@@ -179,7 +195,7 @@ function renderSlideCanvas(slide, index, total, brand) {
   ctx.font = `700 30px ${FONT_STACK}`;
   ctx.fillStyle = 'rgba(255,255,255,0.55)';
   ctx.fillText(brand || '', padX, EXPORT_H - 110);
-  const counter = `${index + 1} / ${total}${index < total - 1 ? '   →' : ''}`;
+  const counter = total > 1 ? `${index + 1} / ${total}${index < total - 1 && formato !== 'story' ? '   →' : ''}` : '';
   ctx.font = `600 30px ${FONT_STACK}`;
   ctx.fillStyle = 'rgba(255,255,255,0.4)';
   ctx.textAlign = 'right';
@@ -198,9 +214,9 @@ function canvasToBytes(canvas, type, quality) {
   });
 }
 
-async function renderAllSlides(slides, brand) {
+async function renderAllSlides(slides, brand, formato) {
   if (document.fonts && document.fonts.ready) await document.fonts.ready;
-  return slides.map((s, i) => renderSlideCanvas(s, i, slides.length, brand));
+  return slides.map((s, i) => renderSlideCanvas(s, i, slides.length, brand, formato));
 }
 
 // ── PDF writer (one JPEG per page) ────────────────────────────────────────
@@ -319,19 +335,22 @@ function buildZip(files) {
 }
 
 // ── Public helpers used by script.js ──────────────────────────────────────
-async function exportCarouselPDF(slides, brand) {
-  const canvases = await renderAllSlides(slides, brand);
+async function exportPiecePDF(piece, brand) {
+  const canvases = await renderAllSlides(piece.slides, brand, piece.formato);
   const jpegs = await Promise.all(canvases.map(c => canvasToBytes(c, 'image/jpeg', 0.92)));
-  return buildPDF(jpegs, EXPORT_W, EXPORT_H);
+  return buildPDF(jpegs, EXPORT_W, canvases[0].height);
 }
 
-async function exportCarouselZip(slides, brand) {
-  const canvases = await renderAllSlides(slides, brand);
+// One image → a PNG; several → a ZIP of PNGs.
+async function exportPieceImages(piece, brand) {
+  const canvases = await renderAllSlides(piece.slides, brand, piece.formato);
   const pngs = await Promise.all(canvases.map(c => canvasToBytes(c, 'image/png')));
-  return buildZip(pngs.map((data, i) => ({
-    name: `slide-${String(i + 1).padStart(2, '0')}.png`,
-    data,
-  })));
+  if (pngs.length === 1) return { blob: new Blob([pngs[0]], { type: 'image/png' }), ext: 'png' };
+  const prefix = piece.formato === 'story' ? 'story' : 'slide';
+  return {
+    blob: buildZip(pngs.map((data, i) => ({ name: `${prefix}-${String(i + 1).padStart(2, '0')}.png`, data }))),
+    ext: 'zip',
+  };
 }
 
 function slugify(text) {

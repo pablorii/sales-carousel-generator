@@ -1,45 +1,43 @@
-// ── State ──────────────────────────────────────────────────────────────────
-let currentSlide = 0;
-let totalSlides  = 0;
-let lastGeneratedHTML = '';
-let slideVisuals = [];
-let allSlides    = [];
-let lastCaption  = '';
-let lastBrand    = '';
-let isGenerating = false;
+// ── VineReach Studio: UI ───────────────────────────────────────────────────
+//
+// Sidebar of companies, a workspace per company with its profile, two orders
+// for the agent (a content plan or a single piece) and an approval queue.
+// Data: store.js. Agent: ai.js. Image/PDF export: export.js.
 
 const API_KEY_STORAGE = 'scg_api_key';
-const EXAMPLE_FUENTE  = 'Bodega familiar en Ribera del Duero que elabora tintos de crianza y reserva con uva de viñedos viejos. Vende sobre todo a restaurantes de Madrid y Valladolid y quiere entrar en hoteles.';
+const EXAMPLE_FUENTE  = 'Bodega familiar en Ribera del Duero que elabora tintos de crianza y reserva con uva de viñedos viejos. Vende sobre todo a restaurantes de Madrid y Valladolid, quiere entrar en hoteles y abre su bodega a visitas los fines de semana.';
+const FORMAT_LABEL    = { carousel: 'Carrusel', post: 'Publicación', story: 'Story' };
+const NET_LABEL       = { instagram: 'Instagram', linkedin: 'LinkedIn' };
+
+let busy = false;           // one agent task at a time
+let currentTab = 'pending';
+let showNewCompany = false;
 
 // ── DOM refs ───────────────────────────────────────────────────────────────
 const $ = (id) => document.getElementById(id);
-const generateBtn       = $('generate-btn');
-const errorMsg          = $('error-msg');
-const carouselWrapper   = $('carousel-wrapper');
-const previewActions    = $('preview-actions');
-const copyTextBtn       = $('copy-text-btn');
-const downloadBtn       = $('download-btn');
-const pdfBtn            = $('pdf-btn');
-const zipBtn            = $('zip-btn');
-const visualDescSection = $('visual-desc-section');
-const visualDescText    = $('visual-desc-text');
-const captionSection    = $('caption-section');
-const captionText       = $('caption-text');
-const captionLabel      = $('caption-label');
-const copyCaptionBtn    = $('copy-caption-btn');
-const fuenteInput       = $('fuente');
-const apiKeyInput       = $('api-key');
-const forgetKeyBtn      = $('forget-key-btn');
-const modeBadge         = $('mode-badge');
-const modeNote          = $('mode-note');
-const statusLine        = $('status-line');
-const agentSection      = $('agent-section');
-const agentSteps        = $('agent-steps');
-const briefCard         = $('brief-card');
+const errorMsg      = $('error-msg');
+const apiKeyInput   = $('api-key');
+const modeBadge     = $('mode-badge');
+const modeNote      = $('mode-note');
+const forgetKeyBtn  = $('forget-key-btn');
+const companyList   = $('company-list');
+const viewNew       = $('view-new');
+const viewCompany   = $('view-company');
+const fuenteInput   = $('fuente');
+const researchBtn   = $('research-btn');
+const researchLog   = $('research-log');
+const researchSteps = $('research-steps');
+const fichaCard     = $('ficha-card');
+const agentSection  = $('agent-section');
+const agentSteps    = $('agent-steps');
+const pieceList     = $('piece-list');
+const planBtn       = $('plan-btn');
+const oneBtn        = $('one-btn');
 
 // ── Init ───────────────────────────────────────────────────────────────────
 (function init() {
-  fuenteInput.addEventListener('input', checkReady);
+  Store.recoverInterrupted();
+  if (!Store.companies().length) seedDemoCompany();
 
   apiKeyInput.value = localStorage.getItem(API_KEY_STORAGE) || '';
   apiKeyInput.addEventListener('input', () => {
@@ -54,197 +52,485 @@ const briefCard         = $('brief-card');
     updateMode();
   });
 
-  $('load-example-btn').addEventListener('click', () => {
-    fuenteInput.value = EXAMPLE_FUENTE;
-    checkReady();
+  $('new-company-btn').addEventListener('click', () => { showNewCompany = true; render(); fuenteInput.focus(); });
+  $('load-example-btn').addEventListener('click', () => { fuenteInput.value = EXAMPLE_FUENTE; updateButtons(); });
+  fuenteInput.addEventListener('input', updateButtons);
+  researchBtn.addEventListener('click', createCompany);
+
+  $('toggle-ficha-btn').addEventListener('click', () => {
+    fichaCard.classList.toggle('hidden');
+    $('toggle-ficha-btn').textContent = fichaCard.classList.contains('hidden') ? 'Ver ficha' : 'Ocultar ficha';
+  });
+  $('delete-company-btn').addEventListener('click', deleteCompany);
+  planBtn.addEventListener('click', runPlan);
+  oneBtn.addEventListener('click', runSingle);
+  $('one-format').addEventListener('change', () => {
+    if ($('one-format').value === 'story') $('one-network').value = 'instagram';
   });
 
-  generateBtn.addEventListener('click', generate);
-  copyTextBtn.addEventListener('click', copyAllText);
-  downloadBtn.addEventListener('click', downloadHTML);
-  pdfBtn.addEventListener('click', downloadPDF);
-  zipBtn.addEventListener('click', downloadZip);
-  copyCaptionBtn.addEventListener('click', copyCaption);
+  document.querySelectorAll('.tab').forEach(tab => tab.addEventListener('click', () => {
+    currentTab = tab.dataset.tab;
+    renderPieces();
+  }));
+
+  $('export-data-btn').addEventListener('click', () => {
+    saveBlob(new Blob([Store.exportJSON()], { type: 'application/json' }), `vinereach-studio-${new Date().toISOString().slice(0, 10)}.json`);
+  });
+  $('import-data').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try { Store.importJSON(await file.text()); hideError(); render(); }
+    catch (err) { showError(err.message); }
+    e.target.value = '';
+  });
 
   updateMode();
-  checkReady();
+  render();
 })();
-
-function checkReady() {
-  generateBtn.disabled = isGenerating || !fuenteInput.value.trim();
-}
 
 function getApiKey() { return apiKeyInput.value.trim(); }
 
 function updateMode() {
   const ai = !!getApiKey();
-  modeBadge.textContent = ai ? 'Agente IA activo' : 'Modo demo';
+  modeBadge.textContent = ai ? 'Agente activo' : 'Modo demo';
   modeBadge.dataset.mode = ai ? 'ai' : 'demo';
   modeNote.textContent = ai
-    ? 'El agente investigará la bodega y escribirá el carrusel con Claude. La clave se guarda solo en este navegador.'
-    : 'Sin clave verás una plantilla de ejemplo. Con tu API key de Anthropic, el agente investiga y escribe cada carrusel a medida.';
+    ? 'El agente usa Claude con tu clave. Se guarda solo en este navegador.'
+    : 'Puedes explorar la empresa de ejemplo. Añade tu API key de Anthropic para que el agente investigue y cree contenido.';
   forgetKeyBtn.classList.toggle('hidden', !ai);
+  updateButtons();
 }
 
-function readInput() {
-  return {
-    fuente:     fuenteInput.value.trim(),
-    plataforma: document.querySelector('input[name="plataforma"]:checked').value,
-    numSlides:  Number($('num-slides').value) || null,
-    tema:       $('tema').value.trim(),
-    publico:    $('publico').value.trim(),
-    b1:         $('b1').value.trim(),
-    b2:         $('b2').value.trim(),
-    b3:         $('b3').value.trim(),
-  };
+function updateButtons() {
+  const ai = !!getApiKey();
+  researchBtn.disabled = busy || !ai || !fuenteInput.value.trim();
+  planBtn.disabled = busy || !ai;
+  oneBtn.disabled  = busy || !ai;
+  [researchBtn, planBtn, oneBtn].forEach(b => b.title = ai ? '' : 'Añade tu API key para usar el agente');
 }
 
-// Best-effort brand name for the demo and the slide footer.
-function guessBrand(fuente) {
-  try {
-    const host = new URL(fuente.match(/https?:\/\/\S+/)?.[0] || '').hostname.replace(/^www\./, '');
-    const name = host.split('.')[0];
-    return name.charAt(0).toUpperCase() + name.slice(1);
-  } catch { /* not a URL */ }
-  const m = fuente.match(/\bBodegas?\s+[A-ZÁÉÍÓÚÑ][\wáéíóúñ]+(?:\s+[A-ZÁÉÍÓÚÑ][\wáéíóúñ]+)?/);
-  return m ? m[0] : 'VineReach';
+function setBusy(on) {
+  busy = on;
+  [researchBtn, planBtn, oneBtn].forEach(b => b.classList.toggle('loading', on && b.dataset.running === '1'));
+  updateButtons();
 }
 
-// ── Generate ───────────────────────────────────────────────────────────────
-async function generate() {
-  if (isGenerating) return;
-  hideError();
+// ── Render ─────────────────────────────────────────────────────────────────
+function render() {
+  const company = Store.active();
+  renderCompanyList();
 
-  const input  = readInput();
-  if (!input.fuente) return showError('Pega la web de la bodega o descríbela en una frase.');
-  const apiKey = getApiKey();
+  const showNew = showNewCompany || !company;
+  viewNew.classList.toggle('hidden', !showNew);
+  viewCompany.classList.toggle('hidden', showNew);
+  if (!showNew) researchLog.classList.add('hidden');
+  if (showNew) return;
 
-  // Demo mode: no key, so show the pre-written template, honestly labelled.
-  if (!apiKey) {
-    const demoInput = {
-      ...input,
-      tema:     input.tema || 'Cómo vender más vino a hostelería sin perder clientes por el camino',
-      producto: 'VineReach',
-      perfil:   'AE',
-    };
-    lastBrand = 'VineReach';
-    agentSection.classList.add('hidden');
-    allSlides   = buildSlides(demoInput);
-    lastCaption = buildCaption(demoInput);
-    renderCarousel(allSlides, lastCaption, input.plataforma);
-    setStatus('Plantilla de ejemplo, no escrita por la IA. Añade tu API key para que el agente cree un carrusel a medida.');
-    return;
-  }
+  $('company-name').textContent = company.ficha.nombre;
+  $('company-summary').textContent = [company.ficha.ubicacion, company.ficha.resumen].filter(Boolean).join(' · ');
+  fichaCard.innerHTML = fichaHTML(company);
+  fichaCard.classList.add('hidden');
+  $('toggle-ficha-btn').textContent = 'Ver ficha';
+  $('net-instagram').checked = company.redes.includes('instagram');
+  $('net-linkedin').checked  = company.redes.includes('linkedin');
+  renderPieces();
+}
 
-  setGenerating(true);
-  resetAgentLog();
-  showPlaceholder('El agente está investigando la bodega…', true);
-
-  const streamed = [];
-  try {
-    // Step 1: research and plan
-    setStatus('Investigando…');
-    addStep(input.fuente.startsWith('http') ? 'Empiezo por la web que me has dado' : 'Analizo la descripción y busco la bodega', 'done');
-    const brief = await researchBrief(input, apiKey, {
-      onStep: (text) => addStep(text, 'done'),
-    });
-    lastBrand = brief.bodega || guessBrand(input.fuente);
-    addStep(`Plan listo: ${brief.estructura.length} slides`, 'done');
-    renderBrief(brief);
-
-    // Step 2: write, slide by slide
-    const writing = addStep('Escribiendo los slides…', 'active');
-    showPlaceholder('Pensando el gancho del primer slide…', true);
-    const result = await writeCarousel(brief, input.plataforma, apiKey, {
-      onSlide(slide) {
-        streamed.push(slide);
-        renderCarousel(streamed, '', input.plataforma);
-        goTo(streamed.length - 1);
-        writing.textContent = `Escribiendo los slides… ${streamed.length} de ${brief.estructura.length}`;
-      },
-    });
-    writing.textContent = `${result.slides.length} slides escritos`;
-    writing.dataset.state = 'done';
-    addStep(`Listo para publicar en ${input.plataforma === 'instagram' ? 'Instagram' : 'LinkedIn'}`, 'done');
-
-    allSlides   = result.slides;
-    lastCaption = result.caption;
-    renderCarousel(allSlides, lastCaption, input.plataforma);
-    goTo(0);
-    setStatus('');
-    previewActions.classList.remove('hidden');
-  } catch (err) {
-    console.error(err);
-    addStep('Algo ha fallado', 'error');
-    showError(err.message || 'No se pudo generar el carrusel.');
-    setStatus('');
-    if (!streamed.length) showPlaceholder('No se pudo crear el carrusel.', false);
-  } finally {
-    setGenerating(false);
+function renderCompanyList() {
+  const active = Store.active();
+  companyList.innerHTML = '';
+  for (const c of Store.companies()) {
+    const pending = Store.pieces(c.id, ['draft', 'writing']).length;
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.className = 'company-item' + (active && c.id === active.id && !showNewCompany ? ' active' : '');
+    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.demo ? ' <em class="demo-tag">demo</em>' : ''}</span>${pending ? `<span class="count">${pending}</span>` : ''}`;
+    btn.addEventListener('click', () => { showNewCompany = false; Store.setActive(c.id); hideError(); render(); });
+    li.appendChild(btn);
+    companyList.appendChild(li);
   }
 }
 
-function setGenerating(on) {
-  isGenerating = on;
-  generateBtn.classList.toggle('loading', on);
-  checkReady();
-}
-
-function setStatus(text) {
-  statusLine.textContent = text;
-  statusLine.classList.toggle('hidden', !text);
-}
-
-// ── Agent log and brief ────────────────────────────────────────────────────
-function resetAgentLog() {
-  agentSteps.innerHTML = '';
-  briefCard.innerHTML = '';
-  briefCard.classList.add('hidden');
-  agentSection.classList.remove('hidden');
-}
-
-function addStep(text, state) {
-  const li = document.createElement('li');
-  li.textContent = text;
-  li.dataset.state = state;
-  agentSteps.appendChild(li);
-  return li;
-}
-
-function renderBrief(brief) {
-  const list = (items) => items.map(i => `<li>${esc(i)}</li>`).join('');
-  const sources = brief.fuentes.map(url => {
+function fichaHTML(company) {
+  const f = company.ficha;
+  const list = (items) => items.length ? `<ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : '—';
+  const sources = f.fuentes.map(url => {
     const safe = /^https?:\/\//.test(url) ? esc(url) : '#';
     return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${esc(shortUrl(url))}</a>`;
   }).join(' · ');
-
-  briefCard.innerHTML = `
-<div class="brief-title">Plan del agente</div>
-<p class="brief-lead"><strong>${esc(brief.bodega || '')}</strong>${brief.ubicacion ? ` · ${esc(brief.ubicacion)}` : ''}</p>
+  return `
+<div class="brief-title">Ficha de la empresa</div>
 <dl>
-  <dt>Tema</dt><dd>${esc(brief.tema)}</dd>
-  <dt>Para quién</dt><dd>${esc(brief.publico || '')}</dd>
-  <dt>Enfoque</dt><dd>${esc(brief.angulo || '')}</dd>
-  <dt>Por qué</dt><dd>${esc(brief.por_que || '')}</dd>
-  ${brief.beneficios.length ? `<dt>Beneficios</dt><dd><ul>${list(brief.beneficios)}</ul></dd>` : ''}
-  ${brief.datos.length ? `<dt>Datos encontrados</dt><dd><ul>${list(brief.datos)}</ul></dd>` : ''}
+  <dt>Tono</dt><dd>${esc(f.tono || '—')}</dd>
+  <dt>Públicos</dt><dd>${esc(f.publicos.join(', ') || '—')}</dd>
+  <dt>Productos</dt><dd>${list(f.productos)}</dd>
+  <dt>Datos reales</dt><dd>${list(f.datos)}</dd>
+  <dt>Temas</dt><dd>${list(f.temas)}</dd>
   ${sources ? `<dt>Fuentes</dt><dd class="brief-sources">${sources}</dd>` : ''}
 </dl>`;
-  briefCard.classList.remove('hidden');
 }
 
-function showPlaceholder(text, busy) {
-  previewActions.classList.add('hidden');
-  visualDescSection.classList.add('hidden');
-  captionSection.classList.add('hidden');
-  carouselWrapper.innerHTML = `
-<div class="placeholder">
-  <div class="placeholder-icon${busy ? ' spinning' : ''}">⟳</div>
-  <p>${esc(text)}</p>
+function renderPieces() {
+  const company = Store.active();
+  if (!company) return;
+  const groups = {
+    pending:   ['writing', 'draft'],
+    approved:  ['approved', 'published'],
+    discarded: ['discarded'],
+  };
+  for (const [tab, statuses] of Object.entries(groups)) {
+    $(`count-${tab}`).textContent = Store.pieces(company.id, statuses).length;
+  }
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === currentTab));
+
+  const pieces = Store.pieces(company.id, groups[currentTab]);
+  pieceList.innerHTML = '';
+  if (!pieces.length) {
+    const empty = {
+      pending:   'No hay nada pendiente. Pide un plan de contenido o una pieza suelta.',
+      approved:  'Aún no has aprobado nada.',
+      discarded: 'No hay piezas descartadas.',
+    }[currentTab];
+    pieceList.innerHTML = `<p class="empty">${empty}</p>`;
+    return;
+  }
+  pieces.forEach(p => pieceList.appendChild(pieceCard(p, company)));
+}
+
+function refreshPieceCard(piece) {
+  const company = Store.company(piece.companyId);
+  const old = pieceList.querySelector(`[data-piece="${piece.id}"]`);
+  if (old && company && Store.active()?.id === company.id) old.replaceWith(pieceCard(piece, company));
+}
+
+// ── Piece card ─────────────────────────────────────────────────────────────
+function pieceCard(piece, company) {
+  const card = document.createElement('article');
+  card.className = 'piece';
+  card.dataset.piece = piece.id;
+
+  const statusLabel = {
+    writing: 'Escribiendo…', draft: 'Pendiente', approved: 'Aprobada',
+    published: 'Publicada', discarded: 'Descartada',
+  }[piece.status];
+
+  card.innerHTML = `
+<div class="piece-head">
+  <div class="piece-tags">
+    <span class="pill">${FORMAT_LABEL[piece.formato]}</span>
+    <span class="pill net-${piece.red}">${NET_LABEL[piece.red]}</span>
+    <span class="pill status-${piece.status}">${statusLabel}</span>
+  </div>
+  <h3 class="piece-title">${esc(piece.tema)}</h3>
+  ${piece.objetivo ? `<p class="piece-goal">${esc(piece.objetivo)}</p>` : ''}
+</div>
+<div class="piece-body">
+  <div class="piece-preview"></div>
+  <div class="piece-side">
+    <div class="section-label">${piece.formato === 'story' ? 'Nota para publicar' : 'Caption'}</div>
+    <pre class="caption-box">${esc(piece.caption || (piece.status === 'writing' ? '…' : ''))}</pre>
+    <div class="piece-actions"></div>
+    <div class="revise hidden">
+      <input type="text" placeholder="Qué cambiar: más corto, otro gancho, menciona la cata del sábado…" />
+      <button class="btn-secondary btn-sm">Enviar al agente</button>
+    </div>
+  </div>
 </div>`;
+
+  mountCarousel(card.querySelector('.piece-preview'), piece);
+
+  const actions = card.querySelector('.piece-actions');
+  const add = (label, handler, cls = '') => {
+    const b = document.createElement('button');
+    b.className = `btn-secondary btn-sm ${cls}`;
+    b.textContent = label;
+    b.disabled = piece.status === 'writing';
+    b.addEventListener('click', () => handler(b));
+    actions.appendChild(b);
+    return b;
+  };
+
+  if (piece.status === 'draft' || piece.status === 'writing') {
+    add('Aprobar', () => setStatus(piece, 'approved'), 'btn-highlight');
+    add('Pedir cambios', () => {
+      const box = card.querySelector('.revise');
+      box.classList.toggle('hidden');
+      box.querySelector('input').focus();
+    });
+    add('Descartar', () => setStatus(piece, 'discarded'));
+  } else if (piece.status === 'approved' || piece.status === 'published') {
+    add(piece.slides.length > 1 ? 'Descargar imágenes' : 'Descargar imagen', (b) => downloadImages(piece, company, b), 'btn-highlight');
+    if (piece.red === 'linkedin' && piece.formato !== 'story') add('PDF', (b) => downloadPDF(piece, company, b));
+    add('Copiar caption', (b) => copyText(piece.caption, b));
+    if (piece.status === 'approved') add('Marcar publicada', () => setStatus(piece, 'published'));
+    add('Volver a pendientes', () => setStatus(piece, 'draft'));
+  } else {
+    add('Recuperar', () => setStatus(piece, 'draft'));
+    add('Borrar', () => { Store.removePiece(piece.id); renderPieces(); renderCompanyList(); });
+  }
+
+  const revise = card.querySelector('.revise');
+  const send = () => {
+    const text = revise.querySelector('input').value.trim();
+    if (text) revisePiece(piece.id, text);
+  };
+  revise.querySelector('button').addEventListener('click', send);
+  revise.querySelector('input').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+
+  return card;
 }
 
-// ── Social exports ─────────────────────────────────────────────────────────
+function setStatus(piece, status) {
+  Store.updatePiece(piece.id, { status });
+  renderPieces();
+  renderCompanyList();
+}
+
+// Small self-contained carousel for one piece.
+function mountCarousel(container, piece) {
+  const slides = piece.slides;
+  if (!slides.length) {
+    container.innerHTML = `<div class="placeholder small"><div class="placeholder-icon spinning">⟳</div><p>Escribiendo…</p></div>`;
+    return;
+  }
+  let current = Math.min(container._current || 0, slides.length - 1);
+  container.innerHTML = `
+<div class="carousel-container fmt-${piece.formato}">
+  <div class="carousel-track">${slides.map((s, i) => buildSlideHTML(s, i, slides.length)).join('')}</div>
+</div>
+${slides.length > 1 ? `<nav class="carousel-nav">
+  <button class="nav-btn prev" aria-label="Anterior">&#8592;</button>
+  <div class="dots">${slides.map((_, i) => `<div class="dot" data-i="${i}"></div>`).join('')}</div>
+  <button class="nav-btn next" aria-label="Siguiente">&#8594;</button>
+</nav>` : ''}
+<p class="visual-note"></p>`;
+
+  const track = container.querySelector('.carousel-track');
+  const note  = container.querySelector('.visual-note');
+  const go = (i) => {
+    if (i < 0 || i >= slides.length) return;
+    current = i;
+    container._current = i;
+    track.style.transform = `translateX(-${i * 100}%)`;
+    container.querySelectorAll('.dot').forEach((d, j) => d.classList.toggle('active', j === i));
+    const prev = container.querySelector('.prev');
+    const next = container.querySelector('.next');
+    if (prev) prev.disabled = i === 0;
+    if (next) next.disabled = i === slides.length - 1;
+    note.textContent = slides[i].visual ? `Visual: ${slides[i].visual}` : '';
+  };
+  container.querySelector('.prev')?.addEventListener('click', () => go(current - 1));
+  container.querySelector('.next')?.addEventListener('click', () => go(current + 1));
+  container.querySelectorAll('.dot').forEach(d => d.addEventListener('click', () => go(Number(d.dataset.i))));
+  go(current);
+}
+
+function buildSlideHTML(s, index, total) {
+  const tag      = s.tag      ? `<div class="slide-tag">${s.tag}</div>` : '';
+  const headline = s.headline ? `<h2 class="slide-headline">${s.headline}</h2>` : '';
+  let content    = '';
+  if (Array.isArray(s.bullets) && s.bullets.length) {
+    content = `<ul class="slide-bullets">${s.bullets.map(b => `<li>${b}</li>`).join('')}</ul>`;
+  } else if (s.body) {
+    content = `<p class="slide-body">${s.body}</p>`;
+  }
+  const sticker = s.sticker ? `<div class="slide-sticker">${s.sticker}</div>` : '';
+  const cta     = s.cta     ? `<div class="slide-cta-btn">${s.cta}</div>` : '';
+  const counter = total > 1 ? `<div class="slide-counter">${index + 1} / ${total}</div>` : '';
+  return `<div class="slide" data-theme="${s.theme || 'default'}">${tag}${headline}${content}${sticker}${cta}${counter}</div>`;
+}
+
+// ── Agent tasks ────────────────────────────────────────────────────────────
+function logTo(list, text, state = 'done') {
+  const li = document.createElement('li');
+  li.textContent = text;
+  li.dataset.state = state;
+  list.appendChild(li);
+  return li;
+}
+
+async function runTask(button, task) {
+  if (busy) return;
+  hideError();
+  button.dataset.running = '1';
+  setBusy(true);
+  try {
+    await task();
+  } catch (err) {
+    console.error(err);
+    showError(err.message || 'Algo ha fallado.');
+  } finally {
+    button.dataset.running = '';
+    setBusy(false);
+  }
+}
+
+function createCompany() {
+  const fuente = fuenteInput.value.trim();
+  const apiKey = getApiKey();
+  if (!fuente || !apiKey) return;
+
+  runTask(researchBtn, async () => {
+    researchSteps.innerHTML = '';
+    researchLog.classList.remove('hidden');
+    viewNew.after(researchLog);
+    logTo(researchSteps, /^https?:\/\//.test(fuente) ? 'Empiezo por la web que me has dado' : 'Analizo la descripción y busco la empresa');
+    const working = logTo(researchSteps, 'Investigando…', 'active');
+    try {
+      const ficha = await researchCompany(fuente, apiKey, {
+        onStep: (text) => {
+          const li = document.createElement('li');
+          li.textContent = text;
+          li.dataset.state = 'done';
+          working.before(li);
+        },
+      });
+      working.textContent = `Ficha de ${ficha.nombre} lista`;
+      working.dataset.state = 'done';
+      Store.addCompany({ fuente, ficha });
+      fuenteInput.value = '';
+      showNewCompany = false;
+      render();
+    } catch (err) {
+      working.textContent = 'No se pudo completar la investigación';
+      working.dataset.state = 'error';
+      throw err;
+    }
+  });
+}
+
+function deleteCompany() {
+  const company = Store.active();
+  if (!company) return;
+  const n = Store.pieces(company.id).length;
+  if (!confirm(`¿Eliminar ${company.ficha.nombre} y sus ${n} piezas? No se puede deshacer.`)) return;
+  Store.removeCompany(company.id);
+  render();
+}
+
+function selectedNetworks(company) {
+  const redes = [];
+  if ($('net-instagram').checked) redes.push('instagram');
+  if ($('net-linkedin').checked)  redes.push('linkedin');
+  if (!redes.length) throw new Error('Elige al menos una red.');
+  Store.updateCompany(company.id, { redes });
+  return redes;
+}
+
+function runPlan() {
+  const company = Store.active();
+  if (!company) return;
+  runTask(planBtn, async () => {
+    const redes = selectedNetworks(company);
+    await planAndWrite(company, { piezas: Number($('plan-count').value), redes });
+  });
+}
+
+function runSingle() {
+  const company = Store.active();
+  if (!company) return;
+  runTask(oneBtn, async () => {
+    await planAndWrite(company, {
+      piezas: 1,
+      formato: $('one-format').value,
+      red: $('one-format').value === 'story' ? 'instagram' : $('one-network').value,
+      idea: $('one-idea').value.trim(),
+      redes: company.redes,
+    });
+    $('one-idea').value = '';
+  });
+}
+
+// Plans pieces for one company and writes each into its queue.
+async function planAndWrite(company, request) {
+  const apiKey = getApiKey();
+  agentSteps.innerHTML = '';
+  agentSection.classList.remove('hidden');
+  currentTab = 'pending';
+  renderPieces();
+
+  const planning = logTo(agentSteps, `Planificando para ${company.ficha.nombre}…`, 'active');
+  const plan = await planContent(company.ficha, request, Store.recentTopics(company.id), apiKey);
+  planning.textContent = plan.length === 1
+    ? `Plan: ${FORMAT_LABEL[plan[0].formato].toLowerCase()} para ${NET_LABEL[plan[0].red]}`
+    : `Plan: ${plan.length} piezas (${summarizePlan(plan)})`;
+  planning.dataset.state = 'done';
+
+  // Every piece goes to the queue first, so the whole plan is visible at once.
+  const queued = plan.map(item => Store.addPiece(company.id, { ...item, status: 'writing' }));
+  renderPieces();
+  renderCompanyList();
+
+  let failures = 0;
+  for (const [i, piece] of queued.entries()) {
+    const step = logTo(agentSteps, `Escribiendo ${i + 1} de ${queued.length}: ${piece.tema}`, 'active');
+    try {
+      const result = await writePiece(company.ficha, piece, apiKey, {
+        onSlide: (_, soFar) => {
+          Store.updatePiece(piece.id, { slides: [...soFar] });
+          refreshPieceCard(Store.piece(piece.id));
+        },
+      });
+      Store.updatePiece(piece.id, { ...result, status: 'draft' });
+      step.dataset.state = 'done';
+    } catch (err) {
+      failures++;
+      Store.removePiece(piece.id);
+      step.textContent += ` (${err.message})`;
+      step.dataset.state = 'error';
+    }
+    refreshPieceCard(Store.piece(piece.id) || piece);
+    renderPieces();
+    renderCompanyList();
+  }
+
+  logTo(agentSteps, failures
+    ? `Terminado con ${failures} pieza(s) sin escribir. El resto está en Pendientes.`
+    : 'Todo listo en Pendientes para que lo revises');
+}
+
+function summarizePlan(plan) {
+  const counts = {};
+  plan.forEach(p => { counts[p.formato] = (counts[p.formato] || 0) + 1; });
+  return Object.entries(counts).map(([f, n]) => `${n} ${FORMAT_LABEL[f].toLowerCase()}${n > 1 ? (f === 'post' ? 'es' : 's') : ''}`).join(', ');
+}
+
+function revisePiece(pieceId, instrucciones) {
+  const piece = Store.piece(pieceId);
+  const company = piece && Store.company(piece.companyId);
+  if (!piece || !company) return;
+  if (!getApiKey()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
+
+  runTask(oneBtn, async () => {
+    agentSteps.innerHTML = '';
+    agentSection.classList.remove('hidden');
+    const step = logTo(agentSteps, `Aplicando cambios a «${piece.tema}»`, 'active');
+    const anterior = pieceToText(piece);
+    const backup = { slides: piece.slides, caption: piece.caption };
+    Store.updatePiece(piece.id, { status: 'writing', slides: [], caption: '' });
+    refreshPieceCard(Store.piece(piece.id));
+    try {
+      const result = await writePiece(company.ficha, piece, getApiKey(), {
+        revision: { instrucciones, anterior },
+        onSlide: (_, soFar) => {
+          Store.updatePiece(piece.id, { slides: [...soFar] });
+          refreshPieceCard(Store.piece(piece.id));
+        },
+      });
+      const history = [...(piece.history || []), { at: new Date().toISOString(), instrucciones }];
+      Store.updatePiece(piece.id, { ...result, status: 'draft', history });
+      step.dataset.state = 'done';
+    } catch (err) {
+      Store.updatePiece(piece.id, { ...backup, status: 'draft' });
+      step.dataset.state = 'error';
+      throw err;
+    } finally {
+      renderPieces();
+    }
+  });
+}
+
+// ── Downloads and clipboard ────────────────────────────────────────────────
 async function withBusyButton(btn, label, task) {
   const original = btn.textContent;
   btn.disabled = true;
@@ -254,324 +540,92 @@ async function withBusyButton(btn, label, task) {
   finally { btn.disabled = false; btn.textContent = original; }
 }
 
-function downloadPDF() {
-  if (!allSlides.length) return;
-  withBusyButton(pdfBtn, 'Creando PDF…', async () => {
-    saveBlob(await exportCarouselPDF(allSlides, lastBrand), `${slugify(lastBrand)}-linkedin.pdf`);
+function fileBase(piece, company) {
+  return `${slugify(company.ficha.nombre)}-${piece.formato}-${slugify(piece.tema)}`;
+}
+
+function downloadImages(piece, company, btn) {
+  withBusyButton(btn, 'Creando…', async () => {
+    const { blob, ext } = await exportPieceImages(piece, company.ficha.nombre);
+    saveBlob(blob, `${fileBase(piece, company)}.${ext}`);
   });
 }
 
-function downloadZip() {
-  if (!allSlides.length) return;
-  withBusyButton(zipBtn, 'Creando imágenes…', async () => {
-    saveBlob(await exportCarouselZip(allSlides, lastBrand), `${slugify(lastBrand)}-instagram.zip`);
+function downloadPDF(piece, company, btn) {
+  withBusyButton(btn, 'Creando…', async () => {
+    saveBlob(await exportPiecePDF(piece, company.ficha.nombre), `${fileBase(piece, company)}.pdf`);
   });
 }
 
-// ── Slide Templates ────────────────────────────────────────────────────────
-function buildSlides({ tema, perfil, producto, publico, b1, b2, b3 }) {
-  const profiles = {
-    'SDR':      { role: 'comercial de bodega',  action: 'agendar más reuniones con hostelería y distribuidores' },
-    'AE':       { role: 'comercial de bodega',  action: 'cerrar más contratos B2B de forma consistente'         },
-    'VP Sales': { role: 'director comercial',   action: 'escalar las ventas B2B de la bodega'                   },
-  };
-
-  const p        = profiles[perfil] || profiles['AE'];
-  const audiencia = publico || 'bodegas que venden B2B';
-  const ben1     = b1 || 'Identifica los 20 restaurantes con más probabilidad de compra en tu zona en menos de 10 minutos';
-  const ben2     = b2 || 'Reduce el tiempo de seguimiento de 2 horas al día a menos de 20 minutos con alertas automáticas';
-  const ben3     = b3 || 'Aumenta tu tasa de cierre un 35% con secuencias de contacto personalizadas por tipo de cliente';
-
-  return [
-    {
-      theme: 'hook',
-      tag: 'Hilo',
-      headline: 'El 80% de bodegas españolas pierde clientes B2B antes de la segunda reunión. No es el vino. Es el seguimiento.',
-      body: `Lo que los mejores ${esc(p.role)}es ya están haciendo diferente para ${esc(p.action)}.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide de apertura. Fondo degradado púrpura profundo. Titular impactante en blanco y negritas con dato estadístico. Subtítulo en blanco semi-transparente. Número "1/8" en esquina inferior derecha.`,
-    },
-    {
-      theme: 'problem',
-      tag: 'El problema',
-      headline: '¿Por qué un buen vino no basta para cerrar ventas B2B?',
-      body: null,
-      bullets: [
-        'Llamas tres veces. Nadie responde. La oportunidad se enfría sola.',
-        'El restaurante "quedó en hablamos" hace dos semanas. Silencio total.',
-        'Tu Excel de clientes tiene 4 versiones y ninguna es la actualizada.',
-      ],
-      cta: null,
-      visual: `Slide problema. Fondo degradado rojo oscuro. Titular pregunta en blanco. Lista de 3 bullets con ícono ✦ en color acento. Ambiente de tensión y urgencia. Número "2/8" esquina inferior.`,
-    },
-    {
-      theme: 'problem',
-      tag: 'El costo',
-      headline: 'Cada semana sin sistema es vino en la bodega, no en la carta.',
-      body: `Un ${esc(p.role)} sin proceso pierde entre 3 y 5 oportunidades al mes sin saberlo. No es falta de producto — es falta de seguimiento estructurado.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide de agitación. Fondo degradado rojo intenso. Titular de impacto en grande. Cuerpo de texto en blanco semi-transparente con cifra concreta. Sensación de urgencia y consecuencias reales. Número "3/8" esquina inferior.`,
-    },
-    {
-      theme: 'solution',
-      tag: 'La solución',
-      headline: `Presentamos <em>${esc(producto)}</em>`,
-      body: `Diseñado para ${esc(audiencia)} que quieren ${esc(p.action)} de forma consistente — sin depender de la memoria ni del Excel.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide solución. Fondo degradado verde oscuro. Nombre del producto "${producto}" resaltado en color acento púrpura. Subtítulo descriptivo en blanco semi-transparente. Ambiente de alivio y posibilidad. Número "4/8" esquina inferior.`,
-    },
-    {
-      theme: 'feature',
-      tag: 'Beneficio #1',
-      headline: esc(ben1),
-      body: `Con ${esc(producto)}, dejas de adivinar y empiezas a priorizar. El tiempo de prospección se divide. Los resultados se multiplican.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide beneficio 1. Fondo degradado azul oscuro. Beneficio concreto con cifras como titular grande en blanco. Una línea de impacto como cuerpo. Número "5/8" esquina inferior.`,
-    },
-    {
-      theme: 'feature',
-      tag: 'Beneficio #2',
-      headline: esc(ben2),
-      body: `Sin ${esc(producto)}, el seguimiento te come el día. Con él, cada contacto llega en el momento exacto — y sabes cuándo volver a llamar antes de que el cliente te olvide.`,
-      bullets: null,
-      cta: null,
-      visual: `Slide beneficio 2. Fondo degradado azul profundo. Segundo beneficio con cifra como titular principal. Cuerpo que pinta la diferencia antes/después. Número "6/8" esquina inferior.`,
-    },
-    {
-      theme: 'feature',
-      tag: 'Beneficio #3',
-      headline: esc(ben3),
-      body: 'Esto es lo que separa a las bodegas que crecen de las que repiten el mismo ciclo cada temporada. No es la añada — es el proceso.',
-      bullets: null,
-      cta: null,
-      visual: `Slide beneficio 3. Fondo degradado índigo/púrpura. Tercer beneficio con cifra porcentual como titular. Mensaje de diferenciación bodega ganadora vs. perdedora. Número "7/8" esquina inferior.`,
-    },
-    {
-      theme: 'cta',
-      tag: 'Tu próximo paso',
-      headline: '¿Tu bodega vende B2B pero pierdes oportunidades en el seguimiento?',
-      body: 'VineReach es el agente de ventas que identifica restaurantes y hoteles con alto potencial, los enriquece con datos reales, y genera el outreach personalizado. Todo automático.<br><br>Esto es la Fase 1 (contenido). Las Fases 2 y 3 automatizan la prospección y el reporting.<br><br>¿Quieres verlo en acción? Escríbeme en comentarios o visita [GitHub link]',
-      bullets: null,
-      cta: null,
-      visual: `Slide CTA. Fondo degradado púrpura intenso. Pregunta directa al lector como titular. Tres bloques de texto: propuesta de valor, roadmap de fases, llamada a acción. Número "8/8" esquina inferior.`,
-    },
-  ];
-}
-
-function buildCaption({ tema, perfil, producto, publico, b1, b2, b3, plataforma }) {
-  const ben1    = b1 || 'Identifica los 20 restaurantes con más probabilidad de compra en tu zona';
-  const ben2    = b2 || 'Reduce el tiempo de seguimiento de 2 horas a menos de 20 minutos';
-  const ben3    = b3 || 'Aumenta tu tasa de cierre un 35% con secuencias personalizadas';
-  const hashtag = producto.toLowerCase().replace(/\s+/g, '');
-
-  if (plataforma === 'instagram') {
-    return `${tema} 🍷
-
-Si vendes vino a restaurantes y el seguimiento se te escapa, guarda este carrusel.
-
-Desliza 👉 y cuéntame en comentarios cuál es tu mayor reto con la hostelería.
-
-#bodega #vinoespañol #enoturismo #hostelería #ventasdevino #${hashtag}`;
-  }
-
-  return `📌 ${tema}
-
-Si vendes vino B2B y el seguimiento te cuesta clientes, este carrusel es para ti.
-
-8 slides con lo que los mejores comerciales de bodega ya están haciendo diferente usando ${producto}.
-
-Lo que vas a ver:
-✅ ${ben1}
-✅ ${ben2}
-✅ ${ben3}
-
-¿Cuál es tu mayor reto vendiendo B2B? Cuéntame en los comentarios 👇
-
-#ventas #bodega #vinoespañol #ventasB2B #hostelería #${hashtag} #salesstrategy`;
-}
-
-// ── Render ─────────────────────────────────────────────────────────────────
-function renderCarousel(slides, caption, plataforma) {
-  totalSlides  = slides.length;
-  currentSlide = 0;
-  slideVisuals = slides.map(s => s.visual || '');
-
-  const slidesHTML = slides.map((s, i) => buildSlideHTML(s, i, totalSlides)).join('');
-
-  carouselWrapper.innerHTML = `
-<div class="carousel-container">
-  <div class="carousel-track" id="track">${slidesHTML}</div>
-</div>
-<nav class="carousel-nav">
-  <button class="nav-btn" id="prev-btn" disabled>&#8592;</button>
-  <div class="dots" id="dots">${buildDots(totalSlides)}</div>
-  <button class="nav-btn" id="next-btn"${totalSlides < 2 ? ' disabled' : ''}>&#8594;</button>
-</nav>`;
-
-  previewActions.classList.toggle('hidden', isGenerating);
-
-  document.getElementById('prev-btn').addEventListener('click', () => goTo(currentSlide - 1));
-  document.getElementById('next-btn').addEventListener('click', () => goTo(currentSlide + 1));
-  document.querySelectorAll('.dot').forEach((d, i) => d.addEventListener('click', () => goTo(i)));
-
-  updateVisualDesc(0);
-  visualDescSection.classList.remove('hidden');
-
-  captionText.textContent = caption;
-  captionLabel.textContent = `Caption para ${plataforma === 'instagram' ? 'Instagram' : 'LinkedIn'}`;
-  captionSection.classList.toggle('hidden', !caption);
-  pdfBtn.classList.toggle('btn-highlight', plataforma !== 'instagram');
-  zipBtn.classList.toggle('btn-highlight', plataforma === 'instagram');
-
-  lastGeneratedHTML = buildExportHTML(slides);
-}
-
-function updateVisualDesc(index) {
-  visualDescText.textContent = slideVisuals[index] || '';
-}
-
-function buildSlideHTML(s, index, total) {
-  const tag      = s.tag      ? `<div class="slide-tag">${s.tag}</div>` : '';
-  const headline = s.headline ? `<h2 class="slide-headline">${s.headline}</h2>` : '';
-  let content    = '';
-
-  if (Array.isArray(s.bullets) && s.bullets.length) {
-    content = `<ul class="slide-bullets">${s.bullets.map(b => `<li>${b}</li>`).join('')}</ul>`;
-  } else if (s.body) {
-    content = `<p class="slide-body">${s.body}</p>`;
-  }
-
-  const cta     = s.cta     ? `<div class="slide-cta-btn">${s.cta}</div>` : '';
-  const counter = `<div class="slide-counter">${index + 1} / ${total}</div>`;
-
-  return `<div class="slide" data-theme="${s.theme || 'default'}">${tag}${headline}${content}${cta}${counter}</div>`;
-}
-
-function buildDots(count) {
-  return Array.from({ length: count }, (_, i) =>
-    `<div class="dot${i === 0 ? ' active' : ''}" data-index="${i}"></div>`
-  ).join('');
-}
-
-function goTo(index) {
-  if (index < 0 || index >= totalSlides) return;
-  currentSlide = index;
-  document.getElementById('track').style.transform = `translateX(-${currentSlide * 100}%)`;
-  document.getElementById('prev-btn').disabled = currentSlide === 0;
-  document.getElementById('next-btn').disabled = currentSlide === totalSlides - 1;
-  document.querySelectorAll('.dot').forEach((d, i) => d.classList.toggle('active', i === currentSlide));
-  updateVisualDesc(currentSlide);
-}
-
-// ── Export ─────────────────────────────────────────────────────────────────
-function buildExportHTML(slides) {
-  const slidesHTML = slides.map((s, i) => buildSlideHTML(s, i, slides.length)).join('');
-  return `<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Sales Carousel</title>
-<style>
-*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-body{background:#0f0f13;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:1rem}
-.carousel-container{position:relative;overflow:hidden;border-radius:10px;background:#111;width:100%;max-width:580px}
-.carousel-track{display:flex;transition:transform .4s cubic-bezier(.4,0,.2,1)}
-.slide{min-width:100%;min-height:360px;display:flex;flex-direction:column;justify-content:center;padding:2.5rem 2.8rem;position:relative;overflow:hidden}
-.slide::before{content:'';position:absolute;width:280px;height:280px;border-radius:50%;background:rgba(255,255,255,.03);top:-80px;right:-80px;pointer-events:none}
-.slide[data-theme=hook]{background:linear-gradient(135deg,#1a0a2e,#2d1654)}
-.slide[data-theme=problem]{background:linear-gradient(135deg,#1a0e0a,#2e1710)}
-.slide[data-theme=solution]{background:linear-gradient(135deg,#0a1a14,#0e2e20)}
-.slide[data-theme=feature]{background:linear-gradient(135deg,#0d0d2a,#141440)}
-.slide[data-theme=proof]{background:linear-gradient(135deg,#0a1520,#102030)}
-.slide[data-theme=cta]{background:linear-gradient(135deg,#1a0830,#3a0f6e)}
-.slide[data-theme=default]{background:linear-gradient(135deg,#141420,#1c1c30)}
-.slide-tag{font-size:.7rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:rgba(255,255,255,.45);margin-bottom:.9rem}
-.slide-headline{font-size:clamp(1.3rem,4vw,1.9rem);font-weight:800;line-height:1.2;color:#fff;margin-bottom:.9rem}
-.slide-headline em{color:#a89af7;font-style:normal}
-.slide-body{font-size:.97rem;color:rgba(255,255,255,.72);line-height:1.65}
-.slide-bullets{list-style:none;display:flex;flex-direction:column;gap:.5rem}
-.slide-bullets li{display:flex;align-items:flex-start;gap:.6rem;font-size:.93rem;color:rgba(255,255,255,.78)}
-.slide-bullets li::before{content:'✦';color:#a89af7;font-size:.65rem;margin-top:.35rem;flex-shrink:0}
-.slide-cta-btn{display:inline-block;margin-top:1.4rem;padding:.7rem 1.8rem;background:linear-gradient(135deg,#7c6af7,#a89af7);color:#fff;border-radius:50px;font-weight:700;font-size:.95rem}
-.slide-counter{position:absolute;bottom:1.1rem;right:1.4rem;font-size:.72rem;color:rgba(255,255,255,.3);font-weight:600}
-.carousel-nav{display:flex;justify-content:space-between;align-items:center;padding:.75rem .5rem 0;max-width:580px;margin:0 auto}
-.nav-btn{background:#22222e;border:1px solid #2e2e3e;color:#e8e8f0;width:36px;height:36px;border-radius:50%;font-size:1rem;cursor:pointer;display:flex;align-items:center;justify-content:center}
-.nav-btn:hover{background:#7c6af7;border-color:#7c6af7}
-.nav-btn:disabled{opacity:.3;cursor:default}
-.dots{display:flex;gap:6px;align-items:center}
-.dot{width:7px;height:7px;border-radius:50%;background:#2e2e3e;cursor:pointer;transition:background .2s,transform .2s}
-.dot.active{background:#7c6af7;transform:scale(1.3)}
-</style>
-</head>
-<body>
-<div style="width:100%;max-width:580px">
-  <div class="carousel-container">
-    <div class="carousel-track" id="track">${slidesHTML}</div>
-  </div>
-  <nav class="carousel-nav">
-    <button class="nav-btn" id="prev-btn" disabled>&#8592;</button>
-    <div class="dots" id="dots">${buildDots(slides.length)}</div>
-    <button class="nav-btn" id="next-btn">&#8594;</button>
-  </nav>
-</div>
-<script>
-let cur=0,tot=${slides.length};
-function goTo(i){if(i<0||i>=tot)return;cur=i;document.getElementById('track').style.transform='translateX(-'+cur*100+'%)';document.getElementById('prev-btn').disabled=cur===0;document.getElementById('next-btn').disabled=cur===tot-1;document.querySelectorAll('.dot').forEach((d,j)=>d.classList.toggle('active',j===cur));}
-document.getElementById('prev-btn').addEventListener('click',()=>goTo(cur-1));
-document.getElementById('next-btn').addEventListener('click',()=>goTo(cur+1));
-document.querySelectorAll('.dot').forEach((d,i)=>d.addEventListener('click',()=>goTo(i)));
-<\/script>
-</body>
-</html>`;
-}
-
-// ── Copy / Download ────────────────────────────────────────────────────────
-function copyAllText() {
-  if (!allSlides.length) return;
-
-  let text = '';
-  allSlides.forEach((s, i) => {
-    text += `=== SLIDE ${i + 1} ===\n`;
-    if (s.tag)      text += `Tag: ${s.tag}\n`;
-    if (s.headline) text += `Titular: ${s.headline.replace(/<[^>]+>/g, '')}\n`;
-    if (s.body)     text += `Copy: ${s.body.replace(/<[^>]+>/g, '')}\n`;
-    if (s.bullets)  text += `Bullets:\n${s.bullets.map(b => `  • ${b}`).join('\n')}\n`;
-    if (s.cta)      text += `CTA: ${s.cta.replace(/<[^>]+>/g, '')}\n`;
-    if (s.visual)   text += `Visual: ${s.visual}\n`;
-    text += '\n';
-  });
-
-  if (lastCaption) {
-    text += `=== CAPTION ===\n${lastCaption}\n`;
-  }
-
-  navigator.clipboard.writeText(text).then(() => {
-    copyTextBtn.textContent = 'Copiado ✓';
-    setTimeout(() => { copyTextBtn.textContent = 'Copiar texto'; }, 2000);
+function copyText(text, btn) {
+  navigator.clipboard.writeText(text || '').then(() => {
+    const original = btn.textContent;
+    btn.textContent = 'Copiado ✓';
+    setTimeout(() => { btn.textContent = original; }, 1800);
   });
 }
 
-function copyCaption() {
-  if (!lastCaption) return;
-  navigator.clipboard.writeText(lastCaption).then(() => {
-    copyCaptionBtn.textContent = 'Copiado ✓';
-    setTimeout(() => { copyCaptionBtn.textContent = 'Copiar'; }, 2000);
+// ── Demo company (no API key needed) ───────────────────────────────────────
+function seedDemoCompany() {
+  const company = Store.addCompany({
+    demo: true,
+    fuente: EXAMPLE_FUENTE,
+    ficha: {
+      nombre: 'Bodega Ejemplo',
+      ubicacion: 'DO Ribera del Duero (ficticia)',
+      resumen: 'Bodega familiar de ejemplo con tintos de crianza y reserva de viñedos viejos. Vende a restaurantes de Madrid y Valladolid y abre a visitas los fines de semana.',
+      tono: 'Cercano, de campo y con orgullo de oficio, sin pedantería',
+      publicos: ['restaurantes', 'hoteles', 'enoturistas'],
+      productos: ['Tinto crianza', 'Tinto reserva de viñas viejas', 'Visita con cata los sábados'],
+      datos: ['Empresa ficticia creada para la demo'],
+      temas: ['Vendimia', 'Viñas viejas', 'Maridajes para la carta', 'Visitas a la bodega'],
+      fuentes: [],
+    },
   });
-}
 
-function downloadHTML() {
-  if (!lastGeneratedHTML) return;
-  const blob = new Blob([lastGeneratedHTML], { type: 'text/html' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'sales-carousel.html';
-  a.click();
-  URL.revokeObjectURL(a.href);
+  const s = (theme, tag, headline, body, extra = {}) => ({ theme, tag, headline, body, bullets: null, cta: null, sticker: null, visual: '', ...extra });
+
+  Store.addPiece(company.id, {
+    formato: 'carousel', red: 'linkedin', status: 'draft',
+    tema: 'Por qué tu carta necesita un tinto con historia',
+    objetivo: 'Conseguir que restaurantes pidan muestras',
+    angulo: 'Las viñas viejas como argumento de venta en sala',
+    estructura: ['gancho', 'problema', 'bodega', 'beneficio', 'cta'],
+    slides: [
+      s('hook', 'Para hostelería', 'Tu cliente no pide «un crianza». Pide <em>una historia</em> que contar en la mesa.', 'Y el camarero necesita tenerla a mano.', { visual: 'Mesa de restaurante con una copa de tinto a contraluz.' }),
+      s('problem', 'El problema', 'Cartas largas, vinos que no rotan', null, { bullets: ['Treinta tintos que nadie sabe recomendar', 'El cliente acaba pidiendo lo de siempre', 'Las botellas buenas se quedan en el almacén'], visual: 'Carta de vinos larga, con muchas referencias tachadas.' }),
+      s('solution', 'La bodega', 'Presentamos <em>Bodega Ejemplo</em>', 'Tintos de viñas viejas de Ribera, con una historia que tu sala puede contar en veinte segundos.', { visual: 'Viñedo viejo al atardecer.' }),
+      s('feature', 'En sala', 'Un vino fácil de recomendar se vende solo', 'Te damos una ficha de una línea para el equipo de sala y formamos a tus camareros con una cata.', { visual: 'Camarero sirviendo en la mesa.' }),
+      s('cta', 'Siguiente paso', '¿Lo probamos en tu carta este mes?', 'Te enviamos dos botellas de muestra sin compromiso.', { cta: 'Pedir muestras', visual: 'Dos botellas sobre una barra de madera.' }),
+    ],
+    caption: 'Tu cliente no pide «un crianza». Pide una historia.\n\nEn sala, el vino que se recomienda es el que se vende. Por eso cada botella nuestra llega con una frase que tu equipo puede contar en veinte segundos.\n\n¿Cuántos vinos de tu carta sabría recomendar tu camarero ahora mismo?\n\n#vino #hostelería #RiberaDelDuero #restaurantes #cartaDeVinos',
+  });
+
+  Store.addPiece(company.id, {
+    formato: 'post', red: 'instagram', status: 'draft',
+    tema: 'Vendimia de viñas viejas',
+    objetivo: 'Conectar con enoturistas',
+    angulo: 'El trabajo a mano detrás de cada botella',
+    estructura: ['mensaje principal'],
+    slides: [s('hook', 'Vendimia', 'Cepas de <em>80 años</em>. Se vendimian a mano, una a una.', null, { visual: 'Manos cortando un racimo de tempranillo.' })],
+    caption: 'Hay viñas que no admiten prisas 🍇 Así empieza cada botella de nuestro reserva.\n\n¿Te vienes a verlo un sábado?\n\n#vendimia #vino #enoturismo #RiberaDelDuero #viñasviejas #bodega',
+  });
+
+  Store.addPiece(company.id, {
+    formato: 'story', red: 'instagram', status: 'draft',
+    tema: 'Encuesta de maridaje para el fin de semana',
+    objetivo: 'Generar interacción y visitas',
+    angulo: 'Pregunta sencilla y planazo de sábado',
+    estructura: ['pregunta', 'respuesta', 'invitación'],
+    slides: [
+      s('hook', 'Pregunta', 'Cordero asado este domingo. ¿Qué abres?', null, { sticker: 'Encuesta: Crianza · Reserva', visual: 'Bandeja de cordero recién salida del horno.' }),
+      s('proof', 'Nuestra apuesta', 'Reserva de viñas viejas', 'Aguanta la grasa y el romero sin despeinarse.', { visual: 'Botella de reserva junto al cordero.' }),
+      s('cta', 'Sábado', 'Pruébalo aquí, con nosotros', 'Visita y cata cada sábado a las 12:00.', { cta: 'Reserva por DM', visual: 'Sala de barricas con luz cálida.' }),
+    ],
+    caption: 'Añadir sticker de encuesta en la primera pantalla y enlace a reservas en la última. Música acústica suave.',
+  });
+
+  Store.setActive(company.id);
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────

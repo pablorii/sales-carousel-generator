@@ -1,40 +1,20 @@
-# Sales Carousel Generator
+# VineReach Studio
 
-Un agente de IA que investiga una bodega y crea su carrusel para LinkedIn o Instagram.
+Un agente de contenido con IA para bodegas y empresas del vino. Llevas varias empresas a la vez y nada se mezcla.
 
-1. Pegas la web de la bodega (o la describes en una frase).
-2. El agente la lee, busca en la web lo que falta y decide tema, público, beneficios y cuántos slides hacen falta.
-3. Claude escribe los slides en directo.
-4. Descargas el PDF para LinkedIn o las imágenes 1080×1350 para Instagram, con su caption.
-
-Sin API key funciona en modo demo con una plantilla de ejemplo.
+1. **Añades una empresa** con su web o una frase. El agente la investiga una vez (lee la web y busca lo que falta) y guarda su ficha: tono, públicos, productos y datos reales.
+2. **Le pides un plan** de contenido o una pieza suelta. El agente decide qué hacer: carruseles, publicaciones o stories, para Instagram o LinkedIn.
+3. **Escribe cada pieza en directo** y la deja en *Pendientes*.
+4. **Tú apruebas**, pides un cambio en una frase o descartas. Lo aprobado se descarga listo para publicar: imágenes 1080×1350 o 1080×1920 para stories, PDF para carruseles de LinkedIn, y el caption.
 
 ---
 
 ## Cómo usarlo
 
-### Forma más fácil (sin descargar nada)
+Abre **https://pablorii.github.io/sales-carousel-generator/** en tu navegador. No hace falta instalar nada.
 
-Abre este link en tu navegador:
+Para usar el agente necesitas una **API Key de Anthropic** ([console.anthropic.com](https://console.anthropic.com)). Sin ella puedes explorar una empresa de ejemplo. La clave y los datos se guardan solo en tu navegador, y puedes exportar una copia en JSON.
 
-**👉 https://pablorii.github.io/sales-carousel-generator/**
+### En local
 
-Eso es todo. No necesitas instalar nada.
-
----
-
-### Forma local (si quieres modificar el código)
-
-1. Descarga el repositorio (botón verde "Code" → "Download ZIP")
-2. Descomprime la carpeta
-3. Haz doble click en el archivo **`index.html`**
-
-Se abrirá directamente en tu navegador.
-
----
-
-## Requisitos
-
-Para usar el agente necesitas una **API Key de Anthropic** (Claude). Sin ella verás el modo demo.  
-Puedes obtenerla en [console.anthropic.com](https://console.anthropic.com).  
-La app te la pedirá la primera vez que la abras y la guardará para las próximas sesiones.
+Descarga el repositorio y abre `index.html`. No tiene dependencias ni paso de compilación.
