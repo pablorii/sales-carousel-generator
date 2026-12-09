@@ -350,7 +350,11 @@ async function claudeWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, e
  */
 async function researchCompany(fuente, engine, { onStep } = {}) {
   const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText: `Empresa: ${fuente}`, maxFetch: 5, maxSearch: 6 }, engine, onStep);
-  const ficha = extractJsonObject(text);
+  let ficha = extractJsonObject(text);
+  if (!ficha || !ficha.nombre) {
+    onStep && onStep('Ordenando la ficha');
+    ficha = await repairJson(text, RESEARCH_SYSTEM.slice(RESEARCH_SYSTEM.lastIndexOf('{\n  "nombre"')), engine);
+  }
   if (!ficha || !ficha.nombre) throw new Error('El agente no devolvió una ficha válida. Vuelve a intentarlo.');
   return normalizeFicha(ficha);
 }
@@ -662,7 +666,20 @@ async function findProspects(ficha, request, engine, { onStep } = {}) {
   ].filter(Boolean).join('\n');
 
   const text = await runWebAgent({ system: PROSPECT_SYSTEM, userText, maxFetch: 4, maxSearch: 5 }, engine, onStep);
-  const result = extractJsonObject(text);
+  const asList = (r) => {
+    if (!r) return null;
+    if (Array.isArray(r)) return { prospectos: r };
+    const list = r.prospectos || r.prospects || r.clientes || r.negocios;
+    return Array.isArray(list) ? { prospectos: list } : null;
+  };
+  let result = asList(extractJsonObject(text));
+  if (!result || !result.prospectos.length) {
+    onStep && onStep('Ordenando los resultados');
+    result = asList(await repairJson(text, PROSPECT_SYSTEM.slice(PROSPECT_SYSTEM.indexOf('{"prospectos"')), engine));
+  }
+  if (!result || !result.prospectos.length) {
+    throw new Error('El agente no encontró clientes con esos datos. Prueba con otra zona o deja el tipo en «el que mejor encaje».');
+  }
   if (!result || !Array.isArray(result.prospectos)) {
     throw new Error('El agente no devolvió una lista de clientes válida. Vuelve a intentarlo.');
   }
@@ -749,10 +766,45 @@ function parseJsonLine(line) {
 
 // Finds the JSON object in a reply that may carry text or fences around it.
 function extractJsonObject(text) {
-  const start = text.indexOf('{');
-  const end   = text.lastIndexOf('}');
-  if (start === -1 || end <= start) return null;
-  try { return JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+  if (!text) return null;
+  const clean = String(text).replace(/```(?:json)?/gi, '');
+  const attempt = (str) => {
+    try { return JSON.parse(str); } catch { /* try a lenient pass */ }
+    try {
+      return JSON.parse(str
+        .replace(/\[\d+(?:,\s*\d+)*\]/g, '')          // search citations like [1] or [2, 3]
+        .replace(/,\s*([}\]])/g, '$1'));              // trailing commas
+    } catch { return null; }
+  };
+  // Try each balanced {...} block, first to last, and keep the first that parses.
+  for (let start = clean.indexOf('{'); start !== -1; start = clean.indexOf('{', start + 1)) {
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < clean.length; i++) {
+      const c = clean[i];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        const obj = attempt(clean.slice(start, i + 1));
+        if (obj && typeof obj === 'object') return obj;
+        break;
+      }
+    }
+  }
+  const end = clean.lastIndexOf('}');
+  return end > 0 ? attempt(clean.slice(clean.indexOf('{'), end + 1)) : null;
+}
+
+// When a web step answers in prose or broken JSON, the writing model turns
+// that answer into the JSON asked for, without searching again.
+async function repairJson(text, shape, engine) {
+  if (!text || !text.trim()) return null;
+  const { text: fixed } = await streamText({
+    system: 'Conviertes respuestas a JSON válido. Usa solo la información del texto, sin inventar nada. Responde SOLO con el objeto JSON, sin markdown.',
+    userText: `Formato pedido:\n${shape}\n\nTexto:\n${text.slice(0, 20000)}`,
+    maxTokens: 8000,
+  }, engine);
+  return extractJsonObject(fixed);
 }
 
 // Model output is untrusted: escape everything, then re-allow <em> only.
