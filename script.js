@@ -156,7 +156,7 @@ function syncNetworkOptions() {
 function updateMode() {
   const ai = !!getApiKey();
   const engine = ENGINES[currentProvider()];
-  modeBadge.textContent = ai ? 'Agente activo' : 'Modo demo';
+  modeBadge.textContent = ai ? 'Agente activo' : 'Sin clave';
   modeBadge.dataset.mode = ai ? 'ai' : 'demo';
   apiKeyInput.placeholder = engine.placeholder;
   modeNote.innerHTML = ai ? engine.withKey : engine.noKey;
@@ -224,7 +224,7 @@ function renderCompanyList() {
     const li = document.createElement('li');
     const btn = document.createElement('button');
     btn.className = 'company-item' + (active && c.id === active.id && !showNewCompany ? ' active' : '');
-    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.showcase ? ' <em class="demo-tag">ejemplo real</em>' : ''}</span>${pending ? `<span class="count">${pending}</span>` : ''}`;
+    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.showcase ? ' <em class="demo-tag">ejemplo</em>' : ''}</span>${pending ? `<span class="count">${pending}</span>` : ''}`;
     btn.addEventListener('click', () => { showNewCompany = false; Store.setActive(c.id); hideError(); render(); });
     li.appendChild(btn);
     companyList.appendChild(li);
@@ -488,6 +488,19 @@ ${(ficha?.imagenes || []).length ? '<button type="button" class="link-btn photo-
     mountCarousel(container, Store.piece(piece.id), ficha);
   });
   go(current);
+  applySlidePhotos(container, pal);
+}
+
+function applySlidePhotos(container, pal) {
+  container.querySelectorAll('.slide[data-photo]').forEach(el => {
+    const url = el.dataset.photo;
+    const img = new Image();
+    img.onload = () => {
+      el.setAttribute('style', slideStyleVars(pal, el.dataset.theme, url));
+      el.classList.add('has-photo');
+    };
+    img.src = url;
+  });
 }
 
 function buildSlideHTML(s, index, total, pal) {
@@ -503,8 +516,11 @@ function buildSlideHTML(s, index, total, pal) {
   const cta     = s.cta     ? `<div class="slide-cta-btn">${s.cta}</div>` : '';
   const brandMark = pal && pal.name ? `<div class="slide-brand">${pal.logo ? `<img src="${esc(pal.logo)}" alt="" onerror="this.remove()">` : ''}${esc(pal.name)}</div>` : '';
   const counter = total > 1 ? `<div class="slide-counter">${index + 1} / ${total}</div>` : '';
-  const style = pal ? ` style="${slideStyleVars(pal, s.theme, s.foto)}"` : '';
-  return `<div class="slide${s.foto ? ' has-photo' : ''}" data-theme="${s.theme || 'default'}"${style}>${tag}${headline}${content}${sticker}${cta}${brandMark}${counter}</div>`;
+  // The photo is applied once it loads (applySlidePhotos); until then, or if
+  // the brand's site doesn't serve it, the slide keeps the brand colours.
+  const style = pal ? ` style="${slideStyleVars(pal, s.theme)}"` : '';
+  const photo = s.foto ? ` data-photo="${esc(s.foto)}"` : '';
+  return `<div class="slide" data-theme="${s.theme || 'default'}"${photo}${style}>${tag}${headline}${content}${sticker}${cta}${brandMark}${counter}</div>`;
 }
 
 // ── Agent tasks ────────────────────────────────────────────────────────────
