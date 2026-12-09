@@ -67,6 +67,7 @@ const PROSPECT_GROUPS = {
 // ── Init ───────────────────────────────────────────────────────────────────
 (function init() {
   Store.recoverInterrupted();
+  keyFromLink();
   removeDemoCompanies();
   loadShowcaseOnce();
 
@@ -85,6 +86,7 @@ const PROSPECT_GROUPS = {
     else     localStorage.removeItem(storage);
     updateMode();
   });
+  $('key-link-btn').addEventListener('click', copyKeyLink);
   forgetKeyBtn.addEventListener('click', () => {
     apiKeyInput.value = '';
     localStorage.removeItem(ENGINES[currentProvider()].storage);
@@ -136,6 +138,29 @@ const PROSPECT_GROUPS = {
   render();
 })();
 
+// A personal link (#clave=…) saves the key in whatever browser opens it.
+// The key goes in the fragment, which browsers never send to the server.
+function keyFromLink() {
+  const m = location.hash.match(/(?:^#|&)clave=([^&]+)/);
+  if (!m) return;
+  const key = decodeURIComponent(m[1]).trim();
+  const engine = key.startsWith('sk-ant-') ? 'claude' : 'gemini';
+  localStorage.setItem(ENGINES[engine].storage, key);
+  localStorage.setItem(ENGINE_STORAGE, engine);
+  document.querySelector(`input[name="engine"][value="${engine}"]`).checked = true;
+  history.replaceState(null, '', location.pathname + location.search);
+}
+
+async function copyKeyLink() {
+  const key = apiKeyInput.value.trim();
+  if (!key) return;
+  const link = `${location.origin}${location.pathname}#clave=${encodeURIComponent(key)}`;
+  const btn = $('key-link-btn');
+  try { await navigator.clipboard.writeText(link); btn.textContent = 'Enlace copiado: solo para ti, no lo compartas'; }
+  catch { window.prompt('Tu enlace personal (no lo compartas):', link); }
+  setTimeout(() => { btn.textContent = 'Copiar mi enlace con la clave'; }, 4000);
+}
+
 function currentProvider() {
   return document.querySelector('input[name="engine"]:checked').value;
 }
@@ -161,6 +186,7 @@ function updateMode() {
   apiKeyInput.placeholder = engine.placeholder;
   modeNote.innerHTML = ai ? engine.withKey : engine.noKey;
   forgetKeyBtn.classList.toggle('hidden', !ai);
+  $('key-link-btn').classList.toggle('hidden', !ai);
   updateButtons();
 }
 
