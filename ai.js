@@ -139,7 +139,10 @@ async function streamMessage(body, apiKey, onBlockDone) {
 // whose free tier includes Grounding with Google Search (500 requests a day).
 const GEMINI_API       = 'https://generativelanguage.googleapis.com/v1beta/models';
 const GEMINI_WRITER    = 'gemini-3.8-flash';
-const GEMINI_SEARCHER  = 'gemini-2.5-flash-lite';
+// Web steps on the free tier: Google Search grounding is no longer free for
+// new users on any current model, but URL context (reading given pages) is.
+// The first model still available for this key is used.
+const GEMINI_SEARCHERS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 
 async function callGemini(model, body, apiKey) {
   let response;
@@ -203,15 +206,24 @@ async function geminiWebAgent(opts, apiKey, onStep) {
       if (url && !reported.has(url)) { reported.add(url); onStep(`Leyendo ${shortUrl(url)}`); }
     }
   };
-  const body = geminiBody({ ...opts, maxTokens: 8000 }, [{ google_search: {} }, { url_context: {} }]);
+  const body = geminiBody({ ...opts, maxTokens: 8000 }, [{ url_context: {} }]);
   let response;
-  try {
-    response = await callGemini(GEMINI_SEARCHER, body, apiKey);
-  } catch (err) {
-    // If this model does not take URL context, search alone still works.
-    if (!/url_context|url context|tool/i.test(err.message)) throw err;
-    response = await callGemini(GEMINI_SEARCHER, { ...body, tools: [{ google_search: {} }] }, apiKey);
+  let lastError;
+  for (const model of GEMINI_SEARCHERS) {
+    try {
+      response = await callGemini(model, body, apiKey);
+      break;
+    } catch (err) {
+      lastError = err;
+      if (/url_context|url context|tool/i.test(err.message)) {
+        // This model won't read pages: answer from the text given instead.
+        try { response = await callGemini(model, { ...body, tools: undefined }, apiKey); break; } catch (e) { lastError = e; }
+      }
+      // A retired or unknown model: try the next one.
+      if (!/404|no longer available|not found|not supported/i.test(lastError.message)) throw lastError;
+    }
   }
+  if (!response) throw lastError;
   const { text, stopReason } = await readGemini(response, { onChunk });
   if (stopReason === 'refusal') throw new Error('Gemini no ha querido hacer esta búsqueda. Prueba con otros datos.');
   return text;
@@ -349,8 +361,22 @@ async function claudeWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, e
  * Researches a company and returns its profile ("ficha"). onStep(text) reports progress.
  */
 async function researchCompany(fuente, engine, { onStep } = {}) {
-  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText: `Empresa: ${fuente}`, maxFetch: 5, maxSearch: 6 }, engine, onStep);
-  const ficha = extractJsonObject(text);
+  let userText = `Empresa: ${fuente}`;
+  if (engine.provider === 'gemini') {
+    // Gemini's free tier can read pages but not search: find the official
+    // site first, then hand those pages over to be read.
+    const urls = await guessOfficialUrls(fuente, engine);
+    if (urls.length) onStep && onStep(`Web oficial: ${urls.map(shortUrl).join(', ')}`);
+    userText += urls.length
+      ? `\n\nNo tienes buscador. Lee estas páginas (son las candidatas a su web oficial; descarta las que no sean de esta empresa):\n${urls.join('\n')}`
+      : '\n\nNo tienes buscador ni web: trabaja con lo que sepas con seguridad de esta empresa y deja fuera lo dudoso.';
+  }
+  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText, maxFetch: 5, maxSearch: 6 }, engine, onStep);
+  let ficha = extractJsonObject(text);
+  if (!ficha || !ficha.nombre) {
+    onStep && onStep('Ordenando la ficha');
+    ficha = await repairJson(text, RESEARCH_SYSTEM.slice(RESEARCH_SYSTEM.lastIndexOf('{\n  "nombre"')), engine);
+  }
   if (!ficha || !ficha.nombre) throw new Error('El agente no devolvió una ficha válida. Vuelve a intentarlo.');
   return normalizeFicha(ficha);
 }
@@ -359,6 +385,21 @@ const FICHA_LISTS = ['publicos', 'productos', 'ofertas', 'datos', 'temas', 'fuen
 const LETRAS = ['clasica', 'moderna', 'artesanal'];
 
 // Fills in missing fields so older profiles and short answers still work.
+// Candidate pages of a company's official site, for engines without search.
+async function guessOfficialUrls(fuente, engine) {
+  const given = String(fuente).match(/https?:\/\/[^\s]+/g) || [];
+  if (given.length) return given.slice(0, 3);
+  try {
+    const { text } = await streamText({
+      system: 'Das la web oficial de empresas españolas. Responde SOLO con JSON: {"urls": ["https://…"]}, con la portada y como mucho 3 páginas útiles de esa web (historia, productos o carta, visitas o tienda). Si no la conoces con seguridad, {"urls": []}.',
+      userText: `Empresa: ${fuente}`,
+      maxTokens: 1000,
+    }, engine);
+    const out = extractJsonObject(text);
+    return (Array.isArray(out?.urls) ? out.urls : []).filter(u => /^https?:\/\/[^\s]+$/.test(u)).slice(0, 4);
+  } catch { return []; }
+}
+
 function normalizeFicha(ficha) {
   for (const key of FICHA_LISTS) {
     ficha[key] = Array.isArray(ficha[key]) ? ficha[key].filter(Boolean).slice(0, 12).map(String) : [];
@@ -637,49 +678,124 @@ function stripTags(html) {
 }
 
 // ── Contact: find prospects and write first emails ─────────────────────────
-const PROSPECT_SYSTEM = `Eres el agente de prospección de VineReach. Buscas clientes B2B para una empresa a partir de su ficha: restaurantes, hoteles, vinotecas, tiendas gourmet o distribuidores que encajen con lo que vende.
+// ── Contactar: real businesses from OpenStreetMap, chosen by the agent ────
+// OpenStreetMap is free, public and callable from the browser: it gives the
+// businesses in the zone with the website, email and phone they publish.
+const OSM_TYPES = {
+  restaurante:  ['nwr["amenity"="restaurant"]'],
+  hotel:        ['nwr["tourism"~"^(hotel|guest_house)$"]'],
+  vinoteca:     ['nwr["shop"="wine"]', 'nwr["amenity"~"^(bar|pub)$"]["drink:wine"]', 'nwr["amenity"="bar"]'],
+  tienda:       ['nwr["shop"~"^(wine|deli|alcohol|beverages|cheese|convenience)$"]'],
+  distribuidor: ['nwr["shop"~"^(wine|alcohol|beverages|wholesale)$"]', 'nwr["office"="company"]["trade"]'],
+};
+
+async function osmFetch(url, init) {
+  let res;
+  try {
+    res = await fetch(url, { referrerPolicy: 'strict-origin-when-cross-origin', ...init });
+  } catch {
+    throw new Error('No se pudo conectar con OpenStreetMap. Revisa la conexión y vuelve a intentarlo.');
+  }
+  if (!res.ok) throw new Error(`OpenStreetMap no ha respondido (${res.status}). Prueba en un minuto.`);
+  return res.json();
+}
+
+async function osmCandidates(zona, tipo, onStep) {
+  const place = (await osmFetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&accept-language=es&q=${encodeURIComponent(zona)}`))[0];
+  if (!place) throw new Error(`No encuentro «${zona}» en el mapa. Prueba con un barrio o una ciudad.`);
+  const [south, north, west, east] = place.boundingbox.map(Number);
+  // Search around the centre: about the size of the place, between 1,5 and 6 km.
+  const span = Math.max(north - south, (east - west) * Math.cos(place.lat * Math.PI / 180)) * 111000 / 2;
+  const radius = Math.round(Math.min(6000, Math.max(1500, span)));
+  onStep && onStep(`Buscando negocios en ${String(place.display_name || zona).split(',').slice(0, 2).join(',')} (OpenStreetMap)`);
+  const kinds = tipo && OSM_TYPES[tipo] ? OSM_TYPES[tipo] : [...OSM_TYPES.restaurante, ...OSM_TYPES.hotel, ...OSM_TYPES.vinoteca.slice(0, 1), ...OSM_TYPES.tienda];
+  const around = `(around:${radius},${place.lat},${place.lon})`;
+  const query = `[out:json][timeout:25];(${kinds.map(k => `${k}["name"]${around};`).join('')});out center tags 300;`;
+  const data = await osmFetch('https://overpass-api.de/api/interpreter', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'data=' + encodeURIComponent(query),
+  });
+  const seen = new Set();
+  return (data.elements || [])
+    .map(e => {
+      const t = e.tags || {};
+      const web = validUrl(t.website || t['contact:website'] || t.url);
+      const email = t.email || t['contact:email'] || null;
+      return {
+        nombre:   t.name,
+        tipo:     t.tourism ? 'hotel' : t.shop ? (/wine|alcohol|beverages/.test(t.shop) ? 'vinoteca' : 'tienda') : t.amenity === 'restaurant' ? 'restaurante' : t.amenity ? 'bar' : 'empresa',
+        cocina:   t.cuisine || t.shop || t.amenity || t.tourism || '',
+        direccion: [t['addr:street'], t['addr:housenumber'], t['addr:city']].filter(Boolean).join(' '),
+        web,
+        email:    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || '') ? email : null,
+        telefono: t.phone || t['contact:phone'] || null,
+        fuente:   `https://www.openstreetmap.org/${e.type}/${e.id}`,
+      };
+    })
+    .filter(c => c.nombre && !seen.has(normName(c.nombre)) && seen.add(normName(c.nombre)))
+    // Those with a website and contact details first: they can be read and reached.
+    .sort((a, b) => (!!b.web * 2 + !!b.email + !!b.telefono) - (!!a.web * 2 + !!a.email + !!a.telefono));
+}
+
+const PROSPECT_SYSTEM = `Eres el agente de prospección de VineReach. Eliges, de una lista de negocios reales de la zona, los que mejor encajan como clientes B2B de la empresa de la ficha.
 
 Cómo trabajar:
-- Usa web_search para encontrar negocios reales en la zona indicada. Puedes leer sus webs con web_fetch para conocerlos mejor.
-- Elige los que mejor encajan (tipo de cocina, nivel de precio, carta de vinos, estilo) y explica por qué.
-- Solo negocios, nunca particulares. No inventes nada: el email o el teléfono solo si aparecen publicados en su web o ficha pública; si no, null.
-- No repitas los negocios de la lista de excluidos.
+- Lee las webs de los candidatos que la tengan (te las doy) para conocer su cocina, su nivel de precio, su carta de vinos o su estilo.
+- Elige los que mejor encajan con lo que vende la empresa y explica por qué con algo concreto.
+- El gancho es un detalle real y verificable del negocio (de su web o de los datos que te doy) para personalizar el email. Si no sabes nada concreto, usa su tipo de cocina o su ubicación; nunca inventes.
 
 Cuando termines, responde SOLO con un objeto JSON, sin markdown:
-{"prospectos": [{"nombre": "...", "tipo": "restaurante|hotel|vinoteca|tienda|distribuidor", "zona": "barrio o ciudad", "web": "URL o null", "email": "email publicado o null", "telefono": "teléfono publicado o null", "por_que": "por qué encaja, máximo 25 palabras", "gancho": "un detalle concreto y verificable del negocio para personalizar el email, máximo 20 palabras", "fuente": "URL donde lo has visto"}]}`;
+{"prospectos": [{"n": número del candidato, "por_que": "por qué encaja, máximo 25 palabras", "gancho": "un detalle concreto del negocio, máximo 20 palabras"}]}`;
 
 /**
  * Finds prospects for a company. request: { zona, tipo, cantidad, excluir[] }
  */
 async function findProspects(ficha, request, engine, { onStep } = {}) {
+  const zona = request.zona || ficha.ubicacion || 'Madrid';
+  const excluded = new Set(request.excluir.map(normName));
+  const all = (await osmCandidates(zona, request.tipo, onStep)).filter(c => !excluded.has(normName(c.nombre)));
+  if (!all.length) return [];
+  const candidates = all.slice(0, 30);
+  onStep && onStep(`${all.length} negocios en la zona; el agente elige los que mejor encajan`);
+
   const userText = [
     describeFicha(ficha),
     '',
-    `Zona: ${request.zona || ficha.ubicacion || 'España'}`,
-    `Tipo de cliente: ${request.tipo || 'el que mejor encaje'}`,
-    `Cuántos: ${request.cantidad}`,
-    request.excluir.length ? `Excluidos (ya están en la lista): ${request.excluir.join('; ')}` : '',
-  ].filter(Boolean).join('\n');
+    `Elige ${request.cantidad}${request.tipo ? ` (tipo: ${request.tipo})` : ''} de estos negocios reales de ${zona}:`,
+    ...candidates.map((c, i) => `${i + 1}. ${c.nombre} · ${c.tipo}${c.cocina ? ` (${c.cocina})` : ''}${c.direccion ? ` · ${c.direccion}` : ''}${c.web ? ` · ${c.web}` : ''}`),
+  ].join('\n');
 
-  const text = await runWebAgent({ system: PROSPECT_SYSTEM, userText, maxFetch: 4, maxSearch: 5 }, engine, onStep);
-  const result = extractJsonObject(text);
-  if (!result || !Array.isArray(result.prospectos)) {
-    throw new Error('El agente no devolvió una lista de clientes válida. Vuelve a intentarlo.');
+  const text = await runWebAgent({ system: PROSPECT_SYSTEM, userText, maxFetch: 6, maxSearch: 1 }, engine, onStep);
+  const asList = (r) => {
+    if (!r) return null;
+    if (Array.isArray(r)) return r;
+    const list = r.prospectos || r.prospects || r.clientes;
+    return Array.isArray(list) ? list : null;
+  };
+  let picks = asList(extractJsonObject(text));
+  if (!picks || !picks.length) {
+    onStep && onStep('Ordenando los resultados');
+    picks = asList(await repairJson(text, PROSPECT_SYSTEM.slice(PROSPECT_SYSTEM.indexOf('{"prospectos"')), engine));
   }
-  const seen = new Set(request.excluir.map(normName));
-  return result.prospectos
-    .filter(p => p && p.nombre && !seen.has(normName(p.nombre)) && seen.add(normName(p.nombre)))
+  // If the agent's answer can't be used, still offer the best-documented ones.
+  if (!picks || !picks.length) picks = candidates.slice(0, request.cantidad).map((_, i) => ({ n: i + 1 }));
+
+  const used = new Set();
+  return picks
+    .map(p => ({ p, c: candidates[Number(p.n) - 1] }))
+    .filter(({ c }) => c && !used.has(c.nombre) && used.add(c.nombre))
     .slice(0, request.cantidad)
-    .map(p => ({
-      nombre:   String(p.nombre),
-      tipo:     String(p.tipo || 'restaurante'),
-      zona:     String(p.zona || ''),
-      web:      validUrl(p.web),
-      email:    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email || '') ? p.email : null,
-      telefono: p.telefono ? String(p.telefono) : null,
-      porQue:   String(p.por_que || ''),
+    .map(({ p, c }) => ({
+      nombre:   c.nombre,
+      tipo:     c.tipo,
+      zona,
+      web:      c.web,
+      email:    c.email,
+      telefono: c.telefono,
+      porQue:   String(p.por_que || `${c.tipo} en ${zona}${c.cocina ? `, ${c.cocina}` : ''}`),
       gancho:   String(p.gancho || ''),
-      fuente:   validUrl(p.fuente),
+      fuente:   c.fuente,
     }));
 }
 
@@ -749,10 +865,45 @@ function parseJsonLine(line) {
 
 // Finds the JSON object in a reply that may carry text or fences around it.
 function extractJsonObject(text) {
-  const start = text.indexOf('{');
-  const end   = text.lastIndexOf('}');
-  if (start === -1 || end <= start) return null;
-  try { return JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+  if (!text) return null;
+  const clean = String(text).replace(/```(?:json)?/gi, '');
+  const attempt = (str) => {
+    try { return JSON.parse(str); } catch { /* try a lenient pass */ }
+    try {
+      return JSON.parse(str
+        .replace(/\[\d+(?:,\s*\d+)*\]/g, '')          // search citations like [1] or [2, 3]
+        .replace(/,\s*([}\]])/g, '$1'));              // trailing commas
+    } catch { return null; }
+  };
+  // Try each balanced {...} block, first to last, and keep the first that parses.
+  for (let start = clean.indexOf('{'); start !== -1; start = clean.indexOf('{', start + 1)) {
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < clean.length; i++) {
+      const c = clean[i];
+      if (inStr) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') inStr = false; continue; }
+      if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        const obj = attempt(clean.slice(start, i + 1));
+        if (obj && typeof obj === 'object') return obj;
+        break;
+      }
+    }
+  }
+  const end = clean.lastIndexOf('}');
+  return end > 0 ? attempt(clean.slice(clean.indexOf('{'), end + 1)) : null;
+}
+
+// When a web step answers in prose or broken JSON, the writing model turns
+// that answer into the JSON asked for, without searching again.
+async function repairJson(text, shape, engine) {
+  if (!text || !text.trim()) return null;
+  const { text: fixed } = await streamText({
+    system: 'Conviertes respuestas a JSON válido. Usa solo la información del texto, sin inventar nada. Responde SOLO con el objeto JSON, sin markdown.',
+    userText: `Formato pedido:\n${shape}\n\nTexto:\n${text.slice(0, 20000)}`,
+    maxTokens: 8000,
+  }, engine);
+  return extractJsonObject(fixed);
 }
 
 // Model output is untrusted: escape everything, then re-allow <em> only.

@@ -496,6 +496,7 @@ function applySlidePhotos(container, pal) {
   container.querySelectorAll('.slide[data-photo]').forEach(el => {
     const url = el.dataset.photo;
     const img = new Image();
+    img.referrerPolicy = 'no-referrer';
     img.onload = () => {
       el.setAttribute('style', slideStyleVars(pal, el.dataset.theme, url));
       el.classList.add('has-photo');
@@ -1047,7 +1048,7 @@ function renderMetrics() {
       : '<p class="muted">Nada programado. Pide un calendario en Atraer.</p>'}
   </section>
 </div>
-<p class="hint">Las cifras salen de lo que marcas en el Studio (aprobado, publicado, enviado, respondido). La prospección semanal automática tiene su propio <a href="dashboard/" target="_blank" rel="noopener">dashboard público</a>.</p>`;
+<p class="hint">Las cifras salen de lo que marcas en el Studio (aprobado, publicado, enviado, respondido). Los prospectos salen de OpenStreetMap y de la web de cada negocio.</p>`;
 }
 
 // ── Downloads and clipboard ────────────────────────────────────────────────
