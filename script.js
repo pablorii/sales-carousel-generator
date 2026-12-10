@@ -19,6 +19,9 @@ const ENGINES = {
   },
 };
 const ENGINE_STORAGE = 'vr_engine';
+const DEMO_NOTE = 'Modo demo: sin clave puedes crear una empresa y su contenido, con un límite de uso diario. Para usarlo sin límite, pega tu propia API key gratis de <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.';
+// Contactar (B2B prospecting) is hidden for now; its code stays in place.
+const CONTACTAR_ON = false;
 const FORMAT_LABEL    = { carousel: 'Carrusel', post: 'Publicación', story: 'Story', reel: 'Reel' };
 const NET_LABEL       = { instagram: 'Instagram', linkedin: 'LinkedIn', tiktok: 'TikTok' };
 const STATUS_GROUPS   = {
@@ -68,6 +71,7 @@ const PROSPECT_GROUPS = {
 (function init() {
   Store.recoverInterrupted();
   keyFromLink();
+  if (!CONTACTAR_ON) document.querySelector('.module[data-module="contactar"]').remove();
   removeDemoCompanies();
   loadShowcaseOnce();
 
@@ -93,7 +97,10 @@ const PROSPECT_GROUPS = {
     updateMode();
   });
 
-  $('new-company-btn').addEventListener('click', () => { showNewCompany = true; render(); fuenteInput.focus(); });
+  $('new-company-btn').addEventListener('click', () => {
+    if (demoMode() && demoCompanyUsed()) return showError(DEMO_ONE_COMPANY);
+    showNewCompany = true; render(); fuenteInput.focus();
+  });
   fuenteInput.addEventListener('input', updateButtons);
   fuenteInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !researchBtn.disabled) createCompany(); });
   researchBtn.addEventListener('click', createCompany);
@@ -167,6 +174,14 @@ function currentProvider() {
 
 function getApiKey() { return apiKeyInput.value.trim(); }
 
+// Demo mode: no key of your own, Gemini through the shared, capped proxy.
+function demoMode() { return !getApiKey() && currentProvider() === 'gemini' && !!DEMO_PROXY; }
+function agentReady() { return !!getApiKey() || demoMode(); }
+// In demo mode each visitor gets one company of their own (the example aside).
+// The proxy enforces it too; this just says so before calling it.
+function demoCompanyUsed() { return Store.companies().some(c => !c.showcase); }
+const DEMO_ONE_COMPANY = 'En el modo demo puedes crear una sola empresa. Para crear más, pega tu propia API key gratis de Gemini.';
+
 // What ai.js needs to call the chosen model.
 function getEngine() { return { provider: currentProvider(), key: getApiKey() }; }
 
@@ -179,19 +194,20 @@ function syncNetworkOptions() {
 }
 
 function updateMode() {
-  const ai = !!getApiKey();
+  const own = !!getApiKey();
+  const demo = demoMode();
   const engine = ENGINES[currentProvider()];
-  modeBadge.textContent = ai ? 'Agente activo' : 'Sin clave';
-  modeBadge.dataset.mode = ai ? 'ai' : 'demo';
-  apiKeyInput.placeholder = engine.placeholder;
-  modeNote.innerHTML = ai ? engine.withKey : engine.noKey;
-  forgetKeyBtn.classList.toggle('hidden', !ai);
-  $('key-link-btn').classList.toggle('hidden', !ai);
+  modeBadge.textContent = own ? 'Agente activo' : demo ? 'Modo demo' : 'Sin clave';
+  modeBadge.dataset.mode = own || demo ? 'ai' : 'demo';
+  apiKeyInput.placeholder = demo ? 'Opcional: tu propia API key' : engine.placeholder;
+  modeNote.innerHTML = own ? engine.withKey : demo ? DEMO_NOTE : engine.noKey;
+  forgetKeyBtn.classList.toggle('hidden', !own);
+  $('key-link-btn').classList.toggle('hidden', !own);
   updateButtons();
 }
 
 function updateButtons() {
-  const ai = !!getApiKey();
+  const ai = agentReady();
   researchBtn.disabled = busy || !ai || !fuenteInput.value.trim();
   planBtn.disabled = busy || !ai;
   oneBtn.disabled  = busy || !ai;
@@ -640,7 +656,8 @@ async function runTask(button, task) {
 function createCompany() {
   const fuente = fuenteInput.value.trim();
   const apiKey = getEngine();
-  if (!fuente || !apiKey.key) return;
+  if (!fuente || !agentReady()) return;
+  if (demoMode() && demoCompanyUsed()) return showError(DEMO_ONE_COMPANY);
 
   runTask(researchBtn, async () => {
     researchSteps.innerHTML = '';
@@ -779,7 +796,7 @@ function revisePiece(pieceId, instrucciones) {
   const piece = Store.piece(pieceId);
   const company = piece && Store.company(piece.companyId);
   if (!piece || !company) return;
-  if (!getApiKey()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
+  if (!agentReady()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
 
   runTask(oneBtn, async () => {
     agentSteps.innerHTML = '';
@@ -977,7 +994,7 @@ function reviseOutreach(id, instrucciones) {
   const p = Store.prospect(id);
   const company = p && Store.company(p.companyId);
   if (!p || !company) return;
-  if (!getApiKey()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
+  if (!agentReady()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
   runTask(prosBtn, async () => {
     agentSteps.innerHTML = '';
     agentSection.classList.remove('hidden');
@@ -1020,13 +1037,13 @@ function renderMetrics() {
   const pros   = Store.prospects(company.id).filter(p => p.status !== 'discarded');
   const count  = (list, statuses) => list.filter(x => statuses.includes(x.status)).length;
 
+  const pending        = count(pieces, ['draft']);
   const approvedPieces = count(pieces, ['approved', 'published']);
   const published      = count(pieces, ['published']);
-  const sent           = count(pros, ['sent', 'replied']);
-  const replied        = count(pros, ['replied']);
-  const rate           = sent ? Math.round((replied / sent) * 100) : 0;
 
   const today = isoDate(new Date());
+  const in7 = new Date(); in7.setDate(in7.getDate() + 7);
+  const week = pieces.filter(p => ['draft', 'approved'].includes(p.status) && p.fecha && p.fecha >= today && p.fecha <= isoDate(in7)).length;
   const next = pieces
     .filter(p => ['draft', 'approved'].includes(p.status) && p.fecha && p.fecha >= today)
     .sort(bySchedule)[0];
@@ -1037,26 +1054,31 @@ function renderMetrics() {
     return Object.entries(t).map(([k, n]) => `<li><span>${esc(labels[k] || k)}</span><b>${n}</b></li>`).join('') || '<li class="muted">—</li>';
   };
 
-  const funnel = [
+  const funnel = CONTACTAR_ON ? [
     ['Clientes encontrados', pros.length],
     ['Emails aprobados', count(pros, ['approved', 'sent', 'replied'])],
-    ['Enviados', sent],
-    ['Han respondido', replied],
+    ['Enviados', count(pros, ['sent', 'replied'])],
+    ['Han respondido', count(pros, ['replied'])],
+  ] : [
+    ['Creadas', pieces.length],
+    ['Pendientes de aprobar', pending],
+    ['Aprobadas', approvedPieces],
+    ['Publicadas', published],
   ];
   const max = Math.max(1, ...funnel.map(f => f[1]));
 
   $('metrics').innerHTML = `
 <div class="kpis">
   <div class="kpi"><b>${pieces.length}</b><span>piezas creadas</span></div>
+  <div class="kpi"><b>${pending}</b><span>por aprobar</span></div>
   <div class="kpi"><b>${approvedPieces}</b><span>aprobadas</span></div>
   <div class="kpi"><b>${published}</b><span>publicadas</span></div>
-  <div class="kpi"><b>${sent}</b><span>emails enviados</span></div>
-  <div class="kpi"><b>${rate}%</b><span>tasa de respuesta</span></div>
+  <div class="kpi"><b>${week}</b><span>en los próximos 7 días</span></div>
 </div>
 
 <div class="metric-grid">
   <section class="metric-box">
-    <h3>Embudo de contacto</h3>
+    <h3>${CONTACTAR_ON ? 'Embudo de contacto' : 'Estado del contenido'}</h3>
     ${funnel.map(([label, n]) => `
     <div class="bar-row"><span>${label}</span><div class="bar"><i style="width:${(n / max) * 100}%"></i></div><b>${n}</b></div>`).join('')}
   </section>
@@ -1074,7 +1096,7 @@ function renderMetrics() {
       : '<p class="muted">Nada programado. Pide un calendario en Atraer.</p>'}
   </section>
 </div>
-<p class="hint">Las cifras salen de lo que marcas en el Studio (aprobado, publicado, enviado, respondido). Los prospectos salen de OpenStreetMap y de la web de cada negocio.</p>`;
+<p class="hint">Las cifras salen de lo que marcas en el Studio: aprobado y publicado.</p>`;
 }
 
 // ── Downloads and clipboard ────────────────────────────────────────────────

@@ -627,7 +627,7 @@ main.studio { grid-template-columns: 280px 1fr; align-items: start; }
 @keyframes flash { from { box-shadow: 0 0 0 2px var(--accent); } to { box-shadow: 0 0 0 2px transparent; } }
 
 /* ── Phases: Atraer / Contactar / Medir ── */
-.modules { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin: 1rem 0 0.4rem; }
+.modules { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0.5rem; margin: 1rem 0 0.4rem; }
 .module {
   background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; color: var(--text);
   font: inherit; text-align: left; padding: 0.7rem 0.9rem; cursor: pointer; display: flex; flex-direction: column; gap: 0.1rem;
