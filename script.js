@@ -19,7 +19,7 @@ const ENGINES = {
   },
 };
 const ENGINE_STORAGE = 'vr_engine';
-const DEMO_NOTE = 'Modo demo: puedes probarlo sin clave, con un límite de uso diario. Para usarlo sin límite, pega tu propia API key gratis de <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.';
+const DEMO_NOTE = 'Modo demo: sin clave puedes crear una empresa y su contenido, con un límite de uso diario. Para usarlo sin límite, pega tu propia API key gratis de <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.';
 // Contactar (B2B prospecting) is hidden for now; its code stays in place.
 const CONTACTAR_ON = false;
 const FORMAT_LABEL    = { carousel: 'Carrusel', post: 'Publicación', story: 'Story', reel: 'Reel' };
@@ -97,7 +97,10 @@ const PROSPECT_GROUPS = {
     updateMode();
   });
 
-  $('new-company-btn').addEventListener('click', () => { showNewCompany = true; render(); fuenteInput.focus(); });
+  $('new-company-btn').addEventListener('click', () => {
+    if (demoMode() && demoCompanyUsed()) return showError(DEMO_ONE_COMPANY);
+    showNewCompany = true; render(); fuenteInput.focus();
+  });
   fuenteInput.addEventListener('input', updateButtons);
   fuenteInput.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !researchBtn.disabled) createCompany(); });
   researchBtn.addEventListener('click', createCompany);
@@ -174,6 +177,10 @@ function getApiKey() { return apiKeyInput.value.trim(); }
 // Demo mode: no key of your own, Gemini through the shared, capped proxy.
 function demoMode() { return !getApiKey() && currentProvider() === 'gemini' && !!DEMO_PROXY; }
 function agentReady() { return !!getApiKey() || demoMode(); }
+// In demo mode each visitor gets one company of their own (the example aside).
+// The proxy enforces it too; this just says so before calling it.
+function demoCompanyUsed() { return Store.companies().some(c => !c.showcase); }
+const DEMO_ONE_COMPANY = 'En el modo demo puedes crear una sola empresa. Para crear más, pega tu propia API key gratis de Gemini.';
 
 // What ai.js needs to call the chosen model.
 function getEngine() { return { provider: currentProvider(), key: getApiKey() }; }
@@ -650,6 +657,7 @@ function createCompany() {
   const fuente = fuenteInput.value.trim();
   const apiKey = getEngine();
   if (!fuente || !agentReady()) return;
+  if (demoMode() && demoCompanyUsed()) return showError(DEMO_ONE_COMPANY);
 
   runTask(researchBtn, async () => {
     researchSteps.innerHTML = '';

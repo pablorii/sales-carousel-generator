@@ -2,10 +2,11 @@
 
 Con esto, quien abra VineReach Studio puede probarlo **sin su propia clave**: usa tu clave de Gemini a través de un pequeño servidor gratuito que pone un tope diario. Nadie ve tu clave.
 
-- Tope por persona (IP): 40 peticiones al día, unas 2 empresas con su calendario.
+- Cada persona (IP) puede crear **una sola empresa** (durante 30 días), además del ejemplo de Protos.
+- Tope por persona: 30 peticiones al día, suficiente para su empresa, un calendario y unos cambios.
 - Tope para todos juntos: 400 peticiones al día.
 - Solo responde a peticiones de tu web (pablorii.github.io) y solo para los modelos que usa el Studio.
-- Coste: 0 €. El plan gratuito de Cloudflare Workers da 100.000 peticiones al día, y su almacén KV gratuito da 1.000 escrituras al día (cada petición usa 2, por eso el tope global es 400).
+- Coste: 0 €. El plan gratuito de Cloudflare Workers da 100.000 peticiones al día, y su almacén KV gratuito da 1.000 escrituras al día (cada petición usa 2 o 3, por eso el tope global es 400).
 
 Recomendación: crea una clave de Gemini **nueva, solo para la demo**, en un proyecto aparte de Google AI Studio. Así, si se agota su cupo, tu clave personal sigue funcionando.
 
@@ -19,7 +20,7 @@ Recomendación: crea una clave de Gemini **nueva, solo para la demo**, en un pro
 6. **Settings → Variables and Secrets → Add.** Tipo **Secret**, nombre `GEMINI_KEY`, y como valor tu clave de Gemini para la demo. Guarda y vuelve a desplegar si te lo pide.
 7. Copia la dirección del worker, del estilo `https://vinereach-demo.TU-CUENTA.workers.dev`, y pégala en `DEMO_PROXY` al principio de `ai.js` (o pásasela a Claude).
 
-Opcional: en **Variables** puedes añadir `PER_IP_DAY` y `GLOBAL_DAY` para cambiar los topes sin tocar el código.
+Opcional: en **Variables** puedes añadir `COMPANIES`, `PER_IP_DAY` y `GLOBAL_DAY` para cambiar los topes sin tocar el código.
 
 ## Qué ve quien lo usa
 

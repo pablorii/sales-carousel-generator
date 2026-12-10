@@ -154,7 +154,10 @@ async function callGemini(model, body, apiKey) {
     const base = apiKey ? GEMINI_API : `${DEMO_PROXY.replace(/\/$/, '')}/v1beta/models`;
     response = await fetch(`${base}/${model}:streamGenerateContent?alt=sse`, {
       method: 'POST',
-      headers: apiKey ? { 'content-type': 'application/json', 'x-goog-api-key': apiKey } : { 'content-type': 'application/json' },
+      headers: apiKey
+        ? { 'content-type': 'application/json', 'x-goog-api-key': apiKey }
+        // Tells the demo proxy this call creates a company (one per visitor).
+        : { 'content-type': 'application/json', ...(body.systemInstruction?.parts?.[0]?.text === RESEARCH_SYSTEM ? { 'x-demo-step': 'empresa' } : {}) },
       body: JSON.stringify(body),
     });
   } catch (err) {

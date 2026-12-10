@@ -2,7 +2,8 @@
 //
 // Lets visitors try the Studio without a key of their own. It holds the
 // owner's Gemini key as a secret and caps use per day:
-//   PER_IP_DAY   requests per visitor (IP) per day   (default 40)
+//   COMPANIES    companies a visitor (IP) can create (default 1, for 30 days)
+//   PER_IP_DAY   requests per visitor (IP) per day   (default 30)
 //   GLOBAL_DAY   requests for everyone together      (default 400)
 // Only the Studio's own site may call it, and only the models it uses.
 //
@@ -21,7 +22,7 @@ export default {
     const cors = {
       'Access-Control-Allow-Origin': allowed.includes(origin) ? origin : allowed[0],
       'Access-Control-Allow-Methods': 'POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'content-type',
+      'Access-Control-Allow-Headers': 'content-type, x-demo-step',
       'Access-Control-Max-Age': '86400',
       'Access-Control-Expose-Headers': 'X-Demo-Remaining',
       'Vary': 'Origin',
@@ -49,10 +50,15 @@ export default {
     const ipKey = `ip:${day}:${ip}`;
     const allKey = `all:${day}`;
     const [ipCount, allCount] = await Promise.all([env.LIMITS.get(ipKey), env.LIMITS.get(allKey)]).then(v => v.map(n => Number(n) || 0));
-    const perIp = Number(env.PER_IP_DAY) || 40;
+    const perIp = Number(env.PER_IP_DAY) || 30;
     const global = Number(env.GLOBAL_DAY) || 400;
     if (ipCount >= perIp) return fail(429, 'Has usado todo el modo demo de hoy. Vuelve mañana o pega tu propia API key gratis de Gemini.');
     if (allCount >= global) return fail(429, 'El modo demo ha llegado a su límite de hoy. Vuelve mañana o pega tu propia API key gratis de Gemini.');
+    // One company per visitor: counted only when its research call succeeds.
+    const coKey = `co:${ip}`;
+    const isCompany = request.headers.get('x-demo-step') === 'empresa';
+    const companies = isCompany ? Number(await env.LIMITS.get(coKey)) || 0 : 0;
+    if (isCompany && companies >= (Number(env.COMPANIES) || 1)) return fail(429, 'En el modo demo puedes crear una sola empresa. Para crear más, pega tu propia API key gratis de Gemini.');
     await Promise.all([
       env.LIMITS.put(ipKey, String(ipCount + 1), { expirationTtl: 172800 }),
       env.LIMITS.put(allKey, String(allCount + 1), { expirationTtl: 172800 }),
@@ -63,6 +69,7 @@ export default {
       headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY },
       body,
     });
+    if (isCompany && upstream.ok) await env.LIMITS.put(coKey, String(companies + 1), { expirationTtl: 30 * 86400 });
     const headers = new Headers(cors);
     headers.set('content-type', upstream.headers.get('content-type') || 'application/json');
     headers.set('X-Demo-Remaining', String(Math.max(0, perIp - ipCount - 1)));
