@@ -14,10 +14,10 @@ python -m http.server 8080
 
 The agent runs on one of two engines, chosen in the sidebar and called directly from the browser with the user's own key:
 
-- **Gemini (default, free tier of Google AI Studio)** — `gemini-3.8-flash` writes; the web steps use `url_context` only (the free tier has no Google Search grounding), trying `gemini-3.5-flash-lite` and then `gemini-3.8-flash` when a model is not available. Research reads the official site the model identifies from the name. Prospects come from OpenStreetMap (Nominatim + Overpass, free, CORS) and the agent picks among them. Key in `localStorage` `scg_gemini_key`.
+- **Gemini (default, free tier of Google AI Studio)** — `gemini-3.8-flash` writes; the web steps use `url_context` only (the free tier has no Google Search grounding), trying `gemini-3.5-flash-lite` and then `gemini-3.8-flash` when a model is not available. Research reads the official site the model identifies from the name through Jina Reader (`r.jina.ai`, free, CORS, 20 pages/min without key): page text plus a list of its real photos, which become `ficha.imagenes`. Prospects come from OpenStreetMap (Nominatim + Overpass, free, CORS) and the agent picks among them. Key in `localStorage` `scg_gemini_key`.
 - **Claude (paid)** — `claude-opus-5-5` with server-side `web_fetch` / `web_search`. Needs the header `anthropic-dangerous-direct-browser-access: true`. Key in `scg_api_key`.
 
-Without a key the agent buttons are disabled. There are no fictional companies: every company is a real one, researched from its name (old demo companies are removed on load).
+Without a key the agent buttons are disabled, unless `DEMO_PROXY` (top of `ai.js`) points to the demo proxy in `proxy/` (Cloudflare Worker, free plan) that holds the owner's Gemini key and caps use per IP and per day. Contactar is hidden for now (`CONTACTAR_ON = false` in `script.js`); Medir shows content status only. There are no fictional companies: every company is a real one, researched from its name (old demo companies are removed on load).
 
 ## What it is
 

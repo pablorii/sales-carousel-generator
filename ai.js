@@ -138,6 +138,10 @@ async function streamMessage(body, apiKey, onBlockDone) {
 // Writing uses Gemini Flash. Steps that need the web use Gemini 2.5 Flash-Lite,
 // whose free tier includes Grounding with Google Search (500 requests a day).
 const GEMINI_API       = 'https://generativelanguage.googleapis.com/v1beta/models';
+// Shared demo: a small proxy (proxy/worker.js) that holds the owner's Gemini
+// key and caps how much each visitor and everyone together can use per day.
+// Empty = no demo mode; visitors need their own key.
+const DEMO_PROXY       = '';
 const GEMINI_WRITER    = 'gemini-3.8-flash';
 // Web steps on the free tier: Google Search grounding is no longer free for
 // new users on any current model, but URL context (reading given pages) is.
@@ -147,9 +151,10 @@ const GEMINI_SEARCHERS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 async function callGemini(model, body, apiKey) {
   let response;
   try {
-    response = await fetch(`${GEMINI_API}/${model}:streamGenerateContent?alt=sse`, {
+    const base = apiKey ? GEMINI_API : `${DEMO_PROXY.replace(/\/$/, '')}/v1beta/models`;
+    response = await fetch(`${base}/${model}:streamGenerateContent?alt=sse`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      headers: apiKey ? { 'content-type': 'application/json', 'x-goog-api-key': apiKey } : { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
   } catch (err) {
@@ -235,7 +240,7 @@ async function describeGeminiError(response) {
   switch (response.status) {
     case 400: return /api key/i.test(message) ? 'La API key de Gemini no es válida. Créala en aistudio.google.com/apikey.' : `Gemini rechazó la petición: ${message}`;
     case 403: return 'Tu API key de Gemini no tiene permiso. Revísala en aistudio.google.com.';
-    case 429: return 'Has llegado al límite gratuito de Gemini por ahora. Espera un minuto o prueba mañana.';
+    case 429: return /demo/i.test(message) ? message : 'Has llegado al límite gratuito de Gemini por ahora. Espera un minuto o prueba mañana.';
     case 503: return 'Gemini está saturado ahora mismo. Inténtalo en unos minutos.';
     default:  return `Error de Gemini (${response.status})${message ? ': ' + message : ''}.`;
   }
@@ -362,27 +367,125 @@ async function claudeWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, e
  */
 async function researchCompany(fuente, engine, { onStep } = {}) {
   let userText = `Empresa: ${fuente}`;
+  let text;
+  let sitePhotos = [];
+  let siteHome = null;
   if (engine.provider === 'gemini') {
     // Gemini's free tier can read pages but not search: find the official
-    // site first, then hand those pages over to be read.
+    // site first, read it (text and photos) and hand it over.
     const urls = await guessOfficialUrls(fuente, engine);
     if (urls.length) onStep && onStep(`Web oficial: ${urls.map(shortUrl).join(', ')}`);
-    userText += urls.length
-      ? `\n\nNo tienes buscador. Lee estas páginas (son las candidatas a su web oficial; descarta las que no sean de esta empresa):\n${urls.join('\n')}`
-      : '\n\nNo tienes buscador ni web: trabaja con lo que sepas con seguridad de esta empresa y deja fuera lo dudoso.';
+    const site = urls.length ? await readOfficialSite(urls, onStep) : { pages: [], photos: [] };
+    sitePhotos = site.photos;
+    siteHome = site.home || null;
+    if (site.pages.length) {
+      userText += [
+        '',
+        '',
+        'No tienes buscador. Esto es lo que dice ahora su web oficial (descarta lo que no sea de esta empresa):',
+        ...site.pages.map(pg => `\n--- ${pg.url}${pg.title ? ` · ${pg.title}` : ''}\n${pg.content}`),
+        '',
+        site.photos.length
+          ? `Fotos de su web. Para "imagenes" elige de esta lista (copia la URL exacta) las 8–12 que mejor sirvan para redes: viñedo, bodega, barricas, botellas, platos, personas, paisaje. Nada de logos, iconos ni banners con texto:\n${site.photos.map((ph, i) => `${i + 1}. ${ph.url}${ph.alt ? ` (${ph.alt})` : ''}`).join('\n')}`
+          : 'No he encontrado fotos en su web: deja "imagenes" vacío.',
+      ].join('\n');
+      onStep && onStep('Sacando su marca, productos y ofertas');
+      ({ text } = await streamText({ system: RESEARCH_SYSTEM, userText, maxTokens: 12000 }, engine));
+    } else {
+      userText += urls.length
+        ? `\n\nNo tienes buscador. Lee estas páginas (son las candidatas a su web oficial; descarta las que no sean de esta empresa):\n${urls.join('\n')}`
+        : '\n\nNo tienes buscador ni web: trabaja con lo que sepas con seguridad de esta empresa y deja fuera lo dudoso.';
+    }
   }
-  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText, maxFetch: 5, maxSearch: 6 }, engine, onStep);
+  if (!text) text = await runWebAgent({ system: RESEARCH_SYSTEM, userText, maxFetch: 5, maxSearch: 6 }, engine, onStep);
   let ficha = extractJsonObject(text);
   if (!ficha || !ficha.nombre) {
     onStep && onStep('Ordenando la ficha');
     ficha = await repairJson(text, RESEARCH_SYSTEM.slice(RESEARCH_SYSTEM.lastIndexOf('{\n  "nombre"')), engine);
   }
   if (!ficha || !ficha.nombre) throw new Error('El agente no devolvió una ficha válida. Vuelve a intentarlo.');
-  return normalizeFicha(ficha);
+  ficha = normalizeFicha(ficha);
+  // Always keep real photos from the site, even if the model listed few.
+  if (ficha.imagenes.length < 6 && sitePhotos.length) {
+    const have = new Set(ficha.imagenes.map(i => i.url));
+    for (const ph of sitePhotos) {
+      if (ficha.imagenes.length >= 10) break;
+      if (!have.has(ph.url)) ficha.imagenes.push({ url: ph.url, que: ph.alt || 'Foto de su web' });
+    }
+  }
+  if (!ficha.web && siteHome) ficha.web = siteHome;
+  return ficha;
 }
 
 const FICHA_LISTS = ['publicos', 'productos', 'ofertas', 'datos', 'temas', 'fuentes', 'expresiones', 'evitar', 'diferencias', 'nombres', 'redes_sociales'];
 const LETRAS = ['clasica', 'moderna', 'artesanal'];
+
+// ── Reading a site from the browser (free, no key) ─────────────────────────
+// Jina Reader (r.jina.ai) returns a page as text, with its images, and allows
+// cross-origin requests. Without a key it allows 20 pages a minute per visitor.
+const READER = 'https://r.jina.ai/';
+const PAGE_HINTS = /historia|nosotros|quienes|quiénes|about|bodega|vinos|wines|productos|tienda|shop|enoturismo|visitas|carta|menu|restaurante|experiencias/i;
+
+async function readPage(url) {
+  try {
+    const res = await fetch(READER + url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const d = json.data || json;
+    const content = String(d.content || '');
+    if (content.length < 200) return null;
+    const photos = [];
+    const add = (src, alt) => {
+      try {
+        const abs = new URL(String(src), d.url || url).href.replace(/^http:/, 'https:');
+        const size = abs.match(/-(\d+)x(\d+)\.\w+(\?|$)/);
+        const small = size && Math.min(+size[1], +size[2]) < 400; // thumbnails
+        if (/\.(jpe?g|png|webp)(\?|$)/i.test(abs) && validPhotoUrl(abs) && !small && !/banner|placeholder|sprite|pixel|avatar|payment|tarjeta/i.test(abs)) {
+          photos.push({ url: abs, alt: String(alt || '').replace(/^Image \d+:?\s*/i, '').slice(0, 80) });
+        }
+      } catch {}
+    };
+    if (d.images && typeof d.images === 'object') for (const [alt, src] of Object.entries(d.images)) add(src, alt);
+    for (const m of content.matchAll(/!\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)/g)) add(m[2], m[1]);
+    const links = [...content.matchAll(/\]\((https?:\/\/[^\s)]+)\)/g)].map(m => m[1]);
+    const text = content.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\]\((https?:\/\/[^\s)]+)\)/g, ']').replace(/\n{3,}/g, '\n\n');
+    return { url: d.url || url, title: d.title || '', content: text.slice(0, 9000), photos, links };
+  } catch {
+    return null;
+  }
+}
+
+// Reads the home page plus up to 3 useful pages of the same site.
+async function readOfficialSite(urls, onStep) {
+  onStep && onStep('Leyendo su web');
+  const first = await readPage(urls[0]);
+  const pages = first ? [first] : [];
+  let host = '';
+  try { host = new URL(first ? first.url : urls[0]).hostname.replace(/^www\./, ''); } catch {}
+  const more = urls.slice(1);
+  if (first) {
+    for (const l of first.links) {
+      if (more.length >= 3) break;
+      try {
+        const u = new URL(l);
+        if (u.hostname.replace(/^www\./, '') === host && PAGE_HINTS.test(u.pathname) && !more.includes(l) && l !== first.url) more.push(l);
+      } catch {}
+    }
+  }
+  const rest = await Promise.all(more.slice(0, 3).map(readPage));
+  pages.push(...rest.filter(Boolean));
+  // Unique photos, without WordPress size variants of the same file.
+  const seen = new Set();
+  const photos = [];
+  for (const ph of pages.flatMap(p => p.photos)) {
+    const key = ph.url.replace(/-\d+x\d+(?=\.\w+(\?|$))/, '').replace(/\.webp$/, '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    photos.push(ph);
+  }
+  if (pages.length) onStep && onStep(`${pages.length} páginas leídas, ${photos.length} fotos encontradas`);
+  return { pages, photos: photos.slice(0, 30), home: first ? first.url : null };
+}
 
 // Fills in missing fields so older profiles and short answers still work.
 // Candidate pages of a company's official site, for engines without search.
