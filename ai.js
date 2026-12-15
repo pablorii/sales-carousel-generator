@@ -417,7 +417,10 @@ async function callBackups(opts, engine, onText) {
   }
   engine.onWait && engine.onWait(0);
   if (ownError && last && ownError !== last) {
-    throw new Error(`Tu modelo falló: ${ownError.message} Y el respaldo tampoco respondió: ${last.message}`);
+    const hint = ownError.status === 0 && !(engine.backups || []).some(c => c.gemini)
+      ? ' Pega también tu clave de Google en «Gemini» (Motor de IA): será el respaldo cuando tu modelo no responda.'
+      : '';
+    throw new Error(`Tu modelo falló: ${ownError.message} Y el respaldo tampoco respondió: ${last.message}${hint}`);
   }
   throw last || new Error('No hay ningún modelo de respaldo configurado.');
 }
