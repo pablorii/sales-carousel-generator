@@ -288,13 +288,18 @@ async function testConnection() {
   engine.onBackup = (name) => { answeredBy = `${name} (respaldo)`; };
   const t0 = performance.now();
   try {
-    const { text } = await streamText({ system: 'Responde solo con la palabra: listo', userText: 'Di listo.', maxTokens: 1000 }, engine);
+    const ask = { system: 'Responde solo con la palabra: listo', userText: 'Di listo.', maxTokens: 1000 };
+    // "Mi modelo" is tested on its own, without backups, so a CORS problem shows up here.
+    const { text } = currentProvider() === 'openai' ? await openaiStreamText(ask, { ...otherConfig(), connectTimeout: 15000 }) : await streamText(ask, engine);
     if (!text.trim()) throw new Error('Respuesta vacía.');
     result.className = 'hint ok';
     result.textContent = `✓ Responde ${answeredBy} en ${((performance.now() - t0) / 1000).toFixed(1)} s`;
   } catch (err) {
     result.className = 'hint bad';
     result.textContent = `✗ ${err.message}`;
+    if (currentProvider() === 'openai' && err.status === 0 && !/no responde/.test(err.message) && /127\.0\.0\.1|localhost/.test(otherConfig().base)) {
+      result.innerHTML = `✗ Esta web no puede hablar con FreeLLM en tu ordenador. Mientras tanto, usa <b>Gemini</b> arriba con tu clave de Google.<br>Para FreeLLM: en cmd, <code>setx DASHBOARD_ORIGINS "${esc(location.origin)}"</code>, cierra FreeLLM desde la bandeja (Salir), ábrelo otra vez y, si Chrome pregunta por la red local, pulsa Permitir.`;
+    }
   }
 }
 

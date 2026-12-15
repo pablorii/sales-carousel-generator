@@ -417,7 +417,10 @@ async function callBackups(opts, engine, onText) {
   }
   engine.onWait && engine.onWait(0);
   if (ownError && last && ownError !== last) {
-    throw new Error(`Tu modelo falló: ${ownError.message} Y el respaldo tampoco respondió: ${last.message}`);
+    const hint = ownError.status === 0 && !(engine.backups || []).some(c => c.gemini)
+      ? ' Pega también tu clave de Google en «Gemini» (Motor de IA): será el respaldo cuando tu modelo no responda.'
+      : '';
+    throw new Error(`Tu modelo falló: ${ownError.message} Y el respaldo tampoco respondió: ${last.message}${hint}`);
   }
   throw last || new Error('No hay ningún modelo de respaldo configurado.');
 }
@@ -438,8 +441,13 @@ const OVH_BACKUP = {
 async function openaiStreamText({ system, userText, maxTokens = 4000 }, cfg, onText) {
   const url = cfg.base.replace(/\/+$/, '') + '/chat/completions';
   let res;
+  // A model that never starts answering (a blocked local app, a pending browser
+  // permission) must not hang the tool: give up waiting for the first byte.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), cfg.connectTimeout || 45000);
   try {
     res = await fetch(url, {
+      signal: ctrl.signal,
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -454,9 +462,16 @@ async function openaiStreamText({ system, userText, maxTokens = 4000 }, cfg, onT
         messages: [{ role: 'system', content: system }, { role: 'user', content: userText }],
       }),
     });
-  } catch {
+  } catch (e) {
+    clearTimeout(timer);
+    if (ctrl.signal.aborted) {
+      const err = busyError(`${cfg.base} no responde (${Math.round((cfg.connectTimeout || 45000) / 1000)} s sin contestar). Si Chrome muestra un aviso de acceso a la red local, pulsa Permitir; si no, comprueba que el programa está abierto.`, 0);
+      err.status = 0;
+      throw err;
+    }
     throw busyError(`No se pudo conectar con ${cfg.base}. Si es un programa de tu ordenador (como FreeLLM API), comprueba que está abierto y que acepta peticiones desde esta web (CORS).`, 0);
   }
+  clearTimeout(timer);
   if (!res.ok) {
     let message = '';
     try { const j = await res.json(); message = j.error?.message || j.message || ''; } catch { /* not JSON */ }
