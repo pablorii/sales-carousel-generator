@@ -19,9 +19,9 @@ const ENGINES = {
   },
   openai: {
     storage: 'scg_openai_key',
-    placeholder: 'Vacía si no la pide',
-    noKey: 'Pon la dirección y elige el modelo.',
-    withKey: 'Si no responde, pasa sola a Gemini u OVH.',
+    placeholder: 'Tu clave unificada (freellmapi-…)',
+    noKey: 'Pega la clave unificada de FreeLLM (Keys). Él elige el modelo en cada caso.',
+    withKey: 'FreeLLM elige el modelo en cada caso. Si no responde, pasa sola a Gemini u OVH.',
   },
 };
 const OTHER_BASE  = 'scg_openai_base';
@@ -198,7 +198,12 @@ function getApiKey() { return apiKeyInput.value.trim(); }
 
 // Demo mode: no key of your own, Gemini through the shared, capped proxy.
 function demoMode() { return !getApiKey() && currentProvider() === 'gemini' && !!DEMO_PROXY; }
-function agentReady() { return currentProvider() === 'openai' ? !!otherConfig() : !!getApiKey() || demoMode(); }
+// FreeLLM needs its unified key; other addresses (Ollama…) may not ask for one.
+function otherReady() {
+  const cfg = otherConfig();
+  return !!cfg && (!/:31415(\/|$)/.test(cfg.base) || !!getApiKey());
+}
+function agentReady() { return currentProvider() === 'openai' ? otherReady() : !!getApiKey() || demoMode(); }
 // In demo mode each visitor gets one company of their own (the example aside).
 // The proxy enforces it too; this just says so before calling it.
 function demoCompanyUsed() { return Store.companies().some(c => !c.showcase); }
@@ -226,8 +231,9 @@ function getEngine() {
 // on your computer), or null.
 function otherConfig() {
   const base = (localStorage.getItem(OTHER_BASE) || '').trim();
-  const model = (localStorage.getItem(OTHER_MODEL) || '').trim();
-  if (!/^https?:\/\/\S+$/.test(base) || !model) return null;
+  // No model chosen: "auto", so a router such as FreeLLM API picks the best free one each time.
+  const model = (localStorage.getItem(OTHER_MODEL) || '').trim() || 'auto';
+  if (!/^https?:\/\/\S+$/.test(base)) return null;
   return { base, model, key: localStorage.getItem(ENGINES.openai.storage) || '', ...(base === OVH_BACKUP.base && !localStorage.getItem(ENGINES.openai.storage) ? { perMinute: OVH_BACKUP.perMinute } : {}) };
 }
 
@@ -278,7 +284,7 @@ async function testConnection() {
   result.className = 'hint';
   result.textContent = 'Probando…';
   const engine = getEngine();
-  let answeredBy = currentProvider() === 'openai' ? otherConfig().model : currentProvider() === 'claude' ? 'Claude' : demoMode() ? 'Gemini (modo demo)' : 'Gemini';
+  let answeredBy = currentProvider() === 'openai' ? (otherConfig().model === 'auto' ? 'tu modelo (automático)' : otherConfig().model) : currentProvider() === 'claude' ? 'Claude' : demoMode() ? 'Gemini (modo demo)' : 'Gemini';
   engine.onBackup = (name) => { answeredBy = `${name} (respaldo)`; };
   const t0 = performance.now();
   try {
@@ -305,15 +311,18 @@ function syncNetworkOptions() {
 function updateMode() {
   const other = currentProvider() === 'openai';
   $('other-fields').classList.toggle('hidden', !other);
+  $('other-model-row').classList.toggle('hidden', !other);
   if (other) { ensureOtherBase(); if (!$('other-models').children.length) refreshModelList(); }
   $('test-ai-result').textContent = '';
-  const own = other ? !!otherConfig() : !!getApiKey();
+  const needsKey = other && /:31415(\/|$)/.test($('other-base').value || '');
+  const own = other ? otherReady() : !!getApiKey();
   const demo = demoMode();
   const engine = ENGINES[currentProvider()];
-  modeBadge.textContent = own ? 'Listo' : demo ? 'Modo demo' : other ? 'Falta el modelo' : 'Falta la clave';
+  modeBadge.textContent = own ? 'Listo' : demo ? 'Modo demo' : 'Falta la clave';
   modeBadge.dataset.mode = own || demo ? 'ai' : 'demo';
   apiKeyInput.placeholder = demo ? 'Opcional: tu propia API key' : engine.placeholder;
   modeNote.innerHTML = own ? engine.withKey : demo ? DEMO_NOTE : engine.noKey;
+  if (other && !needsKey && own) modeNote.textContent = 'Si no responde, pasa sola a Gemini u OVH.';
   forgetKeyBtn.classList.toggle('hidden', !getApiKey());
   $('key-link-btn').classList.toggle('hidden', !getApiKey() || other);
   updateButtons();

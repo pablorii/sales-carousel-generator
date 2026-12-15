@@ -39,9 +39,6 @@
           <div id="other-fields" class="engine-fields hidden">
             <label class="mini-label" for="other-base">Dirección</label>
             <input type="text" id="other-base" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:31415/v1" />
-            <label class="mini-label" for="other-model">Modelo</label>
-            <input type="text" id="other-model" list="other-models" autocomplete="off" spellcheck="false" placeholder="Elige o escribe uno" />
-            <datalist id="other-models"></datalist>
           </div>
           <label class="mini-label" for="api-key">Clave</label>
           <input type="password" id="api-key" autocomplete="off" spellcheck="false" />
@@ -54,6 +51,11 @@
             <summary>Más opciones</summary>
             <button type="button" id="key-link-btn" class="link-btn hidden" title="Ábrelo en cualquier navegador y la clave ya estará puesta. Quien tenga el enlace puede usar tu clave.">Copiar mi enlace con la clave</button>
             <button type="button" id="forget-key-btn" class="link-btn hidden">Olvidar clave</button>
+            <div id="other-model-row" class="hidden">
+              <label class="mini-label" for="other-model">Modelo fijo (opcional)</label>
+              <input type="text" id="other-model" list="other-models" autocomplete="off" spellcheck="false" placeholder="Automático: elige FreeLLM" />
+              <datalist id="other-models"></datalist>
+            </div>
             <p class="hint">Si el motor elegido no responde, contesta otro gratis de respaldo.</p>
           </details>
         </div>
