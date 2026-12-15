@@ -7,27 +7,27 @@
 const ENGINES = {
   gemini: {
     storage: 'scg_gemini_key',
-    placeholder: 'API key de Google AI Studio',
-    noKey: 'Crea una API key gratis en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> (sin tarjeta). Con ella, escribe el nombre de cualquier empresa y el agente la investiga.',
-    withKey: 'Plan gratuito de Gemini: 0 €, con límites diarios. Google puede usar lo que envíes en el plan gratuito para mejorar sus productos. La clave se guarda solo en este navegador.',
+    placeholder: 'Pega tu clave de Google AI Studio',
+    noKey: 'Consigue tu clave gratis en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com</a> (sin tarjeta).',
+    withKey: 'Gratis, con límite diario.',
   },
   claude: {
     storage: 'scg_api_key',
     placeholder: 'sk-ant-…',
-    noKey: 'Necesitas una API key de Anthropic (<a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a>). Se paga por uso.',
-    withKey: 'Claude, de pago por uso. Anthropic no entrena con lo que envías por la API. La clave se guarda solo en este navegador.',
+    noKey: 'Clave de <a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a>. Se paga por uso.',
+    withKey: 'De pago por uso.',
   },
   openai: {
     storage: 'scg_openai_key',
-    placeholder: 'Clave (déjala vacía si no la pide)',
-    noKey: 'Cualquier modelo compatible con OpenAI: FreeLLM API en tu ordenador (http://127.0.0.1:31415/v1), Groq, OpenRouter, Ollama… Escribe su dirección y el nombre del modelo.',
-    withKey: 'Usando este modelo. Con Gemini elegido, también sirve de respaldo cuando Gemini está saturado. Todo se guarda solo en este navegador.',
+    placeholder: 'Tu clave unificada (freellmapi-…)',
+    noKey: 'Pega la clave unificada de FreeLLM (Keys). Él elige el modelo en cada caso.',
+    withKey: 'FreeLLM elige el modelo en cada caso. Si no responde, pasa sola a Gemini u OVH.',
   },
 };
 const OTHER_BASE  = 'scg_openai_base';
 const OTHER_MODEL = 'scg_openai_model';
 const ENGINE_STORAGE = 'vr_engine';
-const DEMO_NOTE = 'Modo demo: sin clave puedes crear una empresa y su contenido, con un límite de uso diario. Para usarlo sin límite, pega tu propia API key gratis de <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.';
+const DEMO_NOTE = 'Modo demo: una empresa, con límite diario. Sin límite: pega tu clave gratis de <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.';
 // Contactar (B2B prospecting) is hidden for now; its code stays in place.
 const CONTACTAR_ON = false;
 const FORMAT_LABEL    = { carousel: 'Carrusel', post: 'Publicación', story: 'Story', reel: 'Reel' };
@@ -102,7 +102,8 @@ const PROSPECT_GROUPS = {
       updateMode();
     });
   }
-  document.querySelectorAll('.preset-btn').forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
+  $('other-base').addEventListener('change', refreshModelList);
+  apiKeyInput.addEventListener('change', () => { if (currentProvider() === 'openai') refreshModelList(); });
   $('test-ai-btn').addEventListener('click', testConnection);
   apiKeyInput.addEventListener('input', () => {
     const key = apiKeyInput.value.trim();
@@ -197,7 +198,12 @@ function getApiKey() { return apiKeyInput.value.trim(); }
 
 // Demo mode: no key of your own, Gemini through the shared, capped proxy.
 function demoMode() { return !getApiKey() && currentProvider() === 'gemini' && !!DEMO_PROXY; }
-function agentReady() { return currentProvider() === 'openai' ? !!otherConfig() : !!getApiKey() || demoMode(); }
+// FreeLLM needs its unified key; other addresses (Ollama…) may not ask for one.
+function otherReady() {
+  const cfg = otherConfig();
+  return !!cfg && (!/:31415(\/|$)/.test(cfg.base) || !!getApiKey());
+}
+function agentReady() { return currentProvider() === 'openai' ? otherReady() : !!getApiKey() || demoMode(); }
 // In demo mode each visitor gets one company of their own (the example aside).
 // The proxy enforces it too; this just says so before calling it.
 function demoCompanyUsed() { return Store.companies().some(c => !c.showcase); }
@@ -225,8 +231,9 @@ function getEngine() {
 // on your computer), or null.
 function otherConfig() {
   const base = (localStorage.getItem(OTHER_BASE) || '').trim();
-  const model = (localStorage.getItem(OTHER_MODEL) || '').trim();
-  if (!/^https?:\/\/\S+$/.test(base) || !model) return null;
+  // No model chosen: "auto", so a router such as FreeLLM API picks the best free one each time.
+  const model = (localStorage.getItem(OTHER_MODEL) || '').trim() || 'auto';
+  if (!/^https?:\/\/\S+$/.test(base)) return null;
   return { base, model, key: localStorage.getItem(ENGINES.openai.storage) || '', ...(base === OVH_BACKUP.base && !localStorage.getItem(ENGINES.openai.storage) ? { perMinute: OVH_BACKUP.perMinute } : {}) };
 }
 
@@ -244,26 +251,20 @@ function backupConfigs() {
   return list;
 }
 
-// One-click setups for "Otro modelo".
-const PRESETS = {
-  freellm: { base: 'http://127.0.0.1:31415/v1', model: '' },
-  ovh:     { base: OVH_BACKUP.base, model: OVH_BACKUP.models[0], key: '' },
-};
-async function applyPreset(name) {
-  const p = PRESETS[name];
-  $('other-base').value = p.base;
-  localStorage.setItem(OTHER_BASE, p.base);
-  if (p.model) { $('other-model').value = p.model; localStorage.setItem(OTHER_MODEL, p.model); }
-  if (p.key !== undefined) { apiKeyInput.value = p.key; localStorage.removeItem(ENGINES.openai.storage); }
-  updateMode();
-  const names = await listModels(p.base, apiKeyInput.value.trim());
+// "Mi modelo": FreeLLM API on this computer unless another address is given.
+const DEFAULT_OTHER_BASE = 'http://127.0.0.1:31415/v1';
+function ensureOtherBase() {
+  if ($('other-base').value.trim()) return;
+  $('other-base').value = DEFAULT_OTHER_BASE;
+  localStorage.setItem(OTHER_BASE, DEFAULT_OTHER_BASE);
+}
+
+// Offers the models the API lists (GET /models) in «Modelo».
+async function refreshModelList() {
+  const base = $('other-base').value.trim();
+  if (!/^https?:\/\//.test(base)) return;
+  const names = await listModels(base, apiKeyInput.value.trim());
   $('other-models').innerHTML = names.map(n => `<option value="${esc(n)}"></option>`).join('');
-  const result = $('test-ai-result');
-  result.className = 'hint';
-  result.textContent = names.length
-    ? `${names.length} modelos disponibles: elige uno en «Modelo».`
-    : name === 'freellm' ? 'Abre FreeLLM API, copia tu clave unificada en el campo de clave y escribe el nombre de un modelo de texto.' : '';
-  if (!$('other-model').value) $('other-model').focus();
 }
 
 // The model names an OpenAI-compatible API offers (GET /models), if it says.
@@ -283,8 +284,8 @@ async function testConnection() {
   result.className = 'hint';
   result.textContent = 'Probando…';
   const engine = getEngine();
-  let answeredBy = currentProvider() === 'openai' ? otherConfig().model : currentProvider() === 'claude' ? 'Claude' : demoMode() ? 'Gemini (modo demo)' : 'Gemini';
-  engine.onBackup = (name) => { answeredBy = `${name} (Gemini saturado)`; };
+  let answeredBy = currentProvider() === 'openai' ? (otherConfig().model === 'auto' ? 'tu modelo (automático)' : otherConfig().model) : currentProvider() === 'claude' ? 'Claude' : demoMode() ? 'Gemini (modo demo)' : 'Gemini';
+  engine.onBackup = (name) => { answeredBy = `${name} (respaldo)`; };
   const t0 = performance.now();
   try {
     const { text } = await streamText({ system: 'Responde solo con la palabra: listo', userText: 'Di listo.', maxTokens: 1000 }, engine);
@@ -310,13 +311,18 @@ function syncNetworkOptions() {
 function updateMode() {
   const other = currentProvider() === 'openai';
   $('other-fields').classList.toggle('hidden', !other);
-  const own = other ? !!otherConfig() : !!getApiKey();
+  $('other-model-row').classList.toggle('hidden', !other);
+  if (other) { ensureOtherBase(); if (!$('other-models').children.length) refreshModelList(); }
+  $('test-ai-result').textContent = '';
+  const needsKey = other && /:31415(\/|$)/.test($('other-base').value || '');
+  const own = other ? otherReady() : !!getApiKey();
   const demo = demoMode();
   const engine = ENGINES[currentProvider()];
-  modeBadge.textContent = own ? 'Agente activo' : demo ? 'Modo demo' : 'Sin clave';
+  modeBadge.textContent = own ? 'Listo' : demo ? 'Modo demo' : 'Falta la clave';
   modeBadge.dataset.mode = own || demo ? 'ai' : 'demo';
   apiKeyInput.placeholder = demo ? 'Opcional: tu propia API key' : engine.placeholder;
   modeNote.innerHTML = own ? engine.withKey : demo ? DEMO_NOTE : engine.noKey;
+  if (other && !needsKey && own) modeNote.textContent = 'Si no responde, pasa sola a Gemini u OVH.';
   forgetKeyBtn.classList.toggle('hidden', !getApiKey());
   $('key-link-btn').classList.toggle('hidden', !getApiKey() || other);
   updateButtons();
