@@ -209,7 +209,11 @@ function getEngine() {
     provider: currentProvider(),
     key: getApiKey(),
     backups: backupConfigs(),
-    onBackup: (name) => { modeNote.innerHTML = `Gemini está saturado: está respondiendo <b>${esc(name)}</b> como respaldo.`; },
+    onBackup: (name, provider) => {
+      modeNote.innerHTML = provider === 'openai'
+        ? `Tu modelo no responde: está respondiendo <b>${esc(name)}</b> como respaldo.`
+        : `Gemini está saturado: está respondiendo <b>${esc(name)}</b> como respaldo.`;
+    },
     onWait: (secs) => {
       if (secs) modeNote.innerHTML = `Límite gratuito del modelo alcanzado: sigo en <b>${secs} s</b>. No cierres la página; las piezas se escriben de una en una.`;
       else updateMode();
@@ -232,6 +236,9 @@ function backupConfigs() {
   const list = [];
   const other = otherConfig();
   if (other) list.push(other);
+  // With "Otro modelo" chosen, a saved Gemini key is the first backup.
+  const geminiKey = localStorage.getItem(ENGINES.gemini.storage);
+  if (currentProvider() === 'openai' && geminiKey) list.push({ label: 'Gemini', gemini: true, base: 'gemini', model: GEMINI_WRITER, key: geminiKey });
   if (demoMode()) list.push({ label: 'el modelo de respaldo', base: `${DEMO_PROXY.replace(/\/$/, '')}/openai/v1`, model: 'respaldo', key: '' });
   list.push(OVH_BACKUP);
   return list;
@@ -787,6 +794,8 @@ async function runTask(button, task, key, kind) {
     await task();
   } catch (err) {
     console.error(err);
+    const log = companyLogs.get(key);
+    if (log) log.querySelectorAll('li[data-state="active"]').forEach(li => { li.dataset.state = 'error'; li.textContent += ' (no se pudo)'; });
     const company = Store.company(key);
     const active = Store.active();
     showError((company && (!active || active.id !== key) ? `${company.ficha.nombre}: ` : '') + (err.message || 'Algo ha fallado.'));

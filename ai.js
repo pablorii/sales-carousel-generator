@@ -379,24 +379,29 @@ async function callBackups(opts, engine, onText) {
   for (;;) {
     let soonest = Infinity;
     for (const cfg of engine.backups || []) {
-      for (const model of cfg.models || [cfg.model]) {
+      for (const model of cfg.models || [cfg.model || (cfg.gemini ? 'gemini' : '')]) {
         const freeAt = modelFreeAt(cfg, model);
         if (freeAt > Date.now()) { soonest = Math.min(soonest, freeAt); continue; }
         const id = `${cfg.base} ${model}`;
         modelCalls.set(id, [...(modelCalls.get(id) || []), Date.now()]);
         try {
-          const out = await openaiStreamText(opts, { ...cfg, model }, onText);
+          const out = cfg.gemini
+            ? await geminiStreamText(opts, cfg.key, onText)
+            : await openaiStreamText(opts, { ...cfg, model }, onText);
           engine.onWait && engine.onWait(0);
-          engine.onBackup && engine.provider !== 'openai' && engine.onBackup(cfg.label || model);
+          if (engine.onBackup && (engine.provider !== 'openai' || cfg !== engine.backups[0])) engine.onBackup(cfg.label || model, engine.provider);
           return out;
         } catch (err) {
           last = err;
-          if (err.status === 429 || err.status >= 500) {
+          if (err.status === 429 || err.status >= 500 || (cfg.gemini && err.busy)) {
             const rest = (err.retryAfter || 60) * 1000;
             modelRest.set(id, Date.now() + rest);
             soonest = Math.min(soonest, Date.now() + rest);
-          } else if (err.status === 0) {
-            soonest = Math.min(soonest, Date.now() + 15000);
+          } else if (err.status === 0 || err.status === undefined) {
+            // Can't reach it (program closed, CORS, local network blocked):
+            // leave it alone for 2 minutes and go on with the next one.
+            modelRest.set(id, Date.now() + 120000);
+            soonest = Math.min(soonest, Date.now() + 120000);
           }
           // Other errors (wrong model name, bad request): try the next one.
         }
