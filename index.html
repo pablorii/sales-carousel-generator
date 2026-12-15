@@ -16,7 +16,7 @@
     <header>
       <h1>VineReach Studio</h1>
       <p class="subtitle-demo">Demo interactiva - Fase 1 de VineReach: Sistema de ventas AI para bodegas</p>
-      <p>Un agente para cada marca: atrae con contenido en redes, contacta con clientes B2B y mide el resultado. Tú apruebas.</p>
+      <p>Un agente para cada marca: crea su contenido para redes con sus fotos y su estilo, y mide el resultado. Tú apruebas.</p>
     </header>
 
     <main class="studio">
@@ -34,9 +34,23 @@
           <div class="segmented small" role="radiogroup" aria-label="Motor de IA">
             <label><input type="radio" name="engine" value="gemini" checked /><span>Gemini · gratis</span></label>
             <label><input type="radio" name="engine" value="claude" /><span>Claude · de pago</span></label>
+            <label><input type="radio" name="engine" value="openai" /><span>Otro modelo</span></label>
+          </div>
+          <div id="other-fields" class="other-fields hidden">
+            <div class="presets">
+              <button type="button" class="preset-btn" data-preset="freellm">FreeLLM API · mi ordenador</button>
+              <button type="button" class="preset-btn" data-preset="ovh">OVH · gratis sin clave</button>
+            </div>
+            <input type="text" id="other-base" autocomplete="off" spellcheck="false" placeholder="Dirección: http://127.0.0.1:31415/v1" aria-label="Dirección de la API" />
+            <input type="text" id="other-model" list="other-models" autocomplete="off" spellcheck="false" placeholder="Modelo: el nombre que te da el servicio" aria-label="Modelo" />
+            <datalist id="other-models"></datalist>
           </div>
           <input type="password" id="api-key" class="mt-s" autocomplete="off" spellcheck="false" aria-label="API key" />
           <p id="mode-note" class="hint"></p>
+          <div class="test-row">
+            <button type="button" id="test-ai-btn" class="link-btn">Probar conexión</button>
+            <span id="test-ai-result" class="hint"></span>
+          </div>
           <button type="button" id="key-link-btn" class="link-btn hidden" title="Ábrelo en cualquier navegador y la clave ya estará puesta. Quien tenga el enlace puede usar tu clave.">Copiar mi enlace con la clave</button>
           <button type="button" id="forget-key-btn" class="link-btn hidden">Olvidar clave</button>
         </div>

@@ -138,26 +138,54 @@ async function streamMessage(body, apiKey, onBlockDone) {
 // Writing uses Gemini Flash. Steps that need the web use Gemini 2.5 Flash-Lite,
 // whose free tier includes Grounding with Google Search (500 requests a day).
 const GEMINI_API       = 'https://generativelanguage.googleapis.com/v1beta/models';
+// Shared demo: a small proxy (proxy/worker.js) that holds the owner's Gemini
+// key and caps how much each visitor and everyone together can use per day.
+// Empty = no demo mode; visitors need their own key.
+const DEMO_PROXY       = '';
 const GEMINI_WRITER    = 'gemini-3.8-flash';
+const GEMINI_LIGHT     = 'gemini-3.5-flash-lite';
 // Web steps on the free tier: Google Search grounding is no longer free for
 // new users on any current model, but URL context (reading given pages) is.
 // The first model still available for this key is used.
 const GEMINI_SEARCHERS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 
-async function callGemini(model, body, apiKey) {
+// An error worth retrying elsewhere: saturation, quota or network.
+function busyError(message, status) {
+  const err = new Error(message);
+  err.busy = true;
+  err.status = status;
+  return err;
+}
+
+async function callGemini(model, body, apiKey, retried = false) {
   let response;
   try {
-    response = await fetch(`${GEMINI_API}/${model}:streamGenerateContent?alt=sse`, {
+    const base = apiKey ? GEMINI_API : `${DEMO_PROXY.replace(/\/$/, '')}/v1beta/models`;
+    response = await fetch(`${base}/${model}:streamGenerateContent?alt=sse`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+      headers: apiKey
+        ? { 'content-type': 'application/json', 'x-goog-api-key': apiKey }
+        // Tells the demo proxy this call creates a company (one per visitor).
+        : { 'content-type': 'application/json', ...(body.systemInstruction?.parts?.[0]?.text === RESEARCH_SYSTEM ? { 'x-demo-step': 'empresa' } : {}) },
       body: JSON.stringify(body),
     });
   } catch (err) {
-    throw new Error('No se pudo conectar con la API de Gemini. Revisa tu conexión.');
+    throw busyError('No se pudo conectar con la API de Gemini. Revisa tu conexión.', 0);
   }
-  if (!response.ok) throw new Error(await describeGeminiError(response));
+  if (!response.ok) {
+    const status = response.status;
+    const message = await describeGeminiError(response);
+    // Saturated for a moment: wait and try once more.
+    if ((status === 503 || status === 500) && !retried) {
+      await new Promise(r => setTimeout(r, GEMINI_RETRY_MS));
+      return callGemini(model, body, apiKey, true);
+    }
+    if ([429, 500, 503, 504].includes(status)) throw busyError(message, status);
+    throw new Error(message);
+  }
   return response;
 }
+let GEMINI_RETRY_MS = 2500;
 
 // Reads Gemini's SSE stream: each event is a GenerateContentResponse.
 async function readGemini(response, { onText, onChunk } = {}) {
@@ -190,7 +218,14 @@ function geminiBody({ system, userText, maxTokens = 8000 }, tools) {
 }
 
 async function geminiStreamText(opts, apiKey, onText) {
-  const response = await callGemini(GEMINI_WRITER, geminiBody(opts), apiKey);
+  let response;
+  try {
+    response = await callGemini(GEMINI_WRITER, geminiBody(opts), apiKey);
+  } catch (err) {
+    // The main model is saturated: the lighter one often still answers.
+    if (!err.busy || err.status === 0) throw err;
+    response = await callGemini(GEMINI_LIGHT, geminiBody(opts), apiKey);
+  }
   return readGemini(response, { onText });
 }
 
@@ -235,7 +270,7 @@ async function describeGeminiError(response) {
   switch (response.status) {
     case 400: return /api key/i.test(message) ? 'La API key de Gemini no es válida. Créala en aistudio.google.com/apikey.' : `Gemini rechazó la petición: ${message}`;
     case 403: return 'Tu API key de Gemini no tiene permiso. Revísala en aistudio.google.com.';
-    case 429: return 'Has llegado al límite gratuito de Gemini por ahora. Espera un minuto o prueba mañana.';
+    case 429: return /demo/i.test(message) ? message : 'Has llegado al límite gratuito de Gemini por ahora. Espera un minuto o prueba mañana.';
     case 503: return 'Gemini está saturado ahora mismo. Inténtalo en unos minutos.';
     default:  return `Error de Gemini (${response.status})${message ? ': ' + message : ''}.`;
   }
@@ -283,17 +318,115 @@ Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y
 // Runs a request with the server-side web tools until the model finishes,
 // resuming pause_turn, and returns the final text. onStep reports each search.
 async function runWebAgent(opts, engine, onStep) {
-  return engine.provider === 'gemini'
-    ? geminiWebAgent(opts, engine.key, onStep)
-    : claudeWebAgent(opts, engine.key, onStep);
+  if (engine.provider === 'claude') return claudeWebAgent(opts, engine.key, onStep);
+  if (engine.provider === 'openai' || geminiResting(engine)) return (await callBackups(opts, engine)).text;
+  try {
+    return await geminiWebAgent(opts, engine.key, onStep);
+  } catch (err) {
+    if (!canBackUp(err, engine)) throw err;
+    return (await callBackups(opts, engine)).text;
+  }
 }
 
 // Streams a plain text answer. onText(chunk) gets the text as it arrives.
 // Resolves to { text, stopReason } with stopReason 'end', 'max_tokens' or 'refusal'.
 async function streamText(opts, engine, onText) {
-  return engine.provider === 'gemini'
-    ? geminiStreamText(opts, engine.key, onText)
-    : claudeStreamText(opts, engine.key, onText);
+  if (engine.provider === 'claude') return claudeStreamText(opts, engine.key, onText);
+  if (engine.provider === 'openai' || geminiResting(engine)) return callBackups(opts, engine, onText);
+  try {
+    return await geminiStreamText(opts, engine.key, onText);
+  } catch (err) {
+    if (!canBackUp(err, engine)) throw err;
+    return callBackups(opts, engine, onText);
+  }
+}
+
+// After Gemini says it is saturated, give it two minutes before trying again.
+let geminiBusyUntil = 0;
+function geminiResting(engine) {
+  return Date.now() < geminiBusyUntil && (engine.backups || []).length > 0;
+}
+function canBackUp(err, engine) {
+  if (!err.busy || !(engine.backups || []).length) return false;
+  geminiBusyUntil = Date.now() + 120000;
+  return true;
+}
+
+// Tries each backup model in order (and each of its models, since free
+// anonymous limits are per model) until one answers.
+async function callBackups(opts, engine, onText) {
+  let last;
+  for (const cfg of engine.backups || []) {
+    for (const model of cfg.models || [cfg.model]) {
+      try {
+        const out = await openaiStreamText(opts, { ...cfg, model }, onText);
+        engine.onBackup && engine.provider !== 'openai' && engine.onBackup(cfg.label || model);
+        return out;
+      } catch (err) {
+        last = err;
+      }
+    }
+  }
+  throw last || new Error('No hay ningún modelo de respaldo configurado.');
+}
+
+// Public backup with no key: OVHcloud AI Endpoints allows anonymous use at
+// 2 requests a minute per visitor and per model, so it rotates models.
+const OVH_BACKUP = {
+  label: 'OVHcloud (gratis)',
+  base: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1',
+  models: ['mistral@latest', 'meta-llama@latest', 'qwen@latest', 'gpt-oss@biggest'],
+  key: '',
+};
+
+// ── Any OpenAI-compatible model (FreeLLM API, Groq, OpenRouter, Ollama…) ──
+// cfg = { base: 'http://127.0.0.1:31415/v1', model, key? }. No web tools:
+// research reads the official site through the reader instead.
+async function openaiStreamText({ system, userText }, cfg, onText) {
+  const url = cfg.base.replace(/\/+$/, '') + '/chat/completions';
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(cfg.key ? { authorization: `Bearer ${cfg.key}` } : {}),
+        ...(DEMO_PROXY && cfg.base.startsWith(DEMO_PROXY) && system === RESEARCH_SYSTEM ? { 'x-demo-step': 'empresa' } : {}),
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        stream: true,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: userText }],
+      }),
+    });
+  } catch {
+    throw busyError(`No se pudo conectar con ${cfg.base}. Si es un programa de tu ordenador (como FreeLLM API), comprueba que está abierto y que acepta peticiones desde esta web (CORS).`, 0);
+  }
+  if (!res.ok) {
+    let message = '';
+    try { const j = await res.json(); message = j.error?.message || j.message || ''; } catch { /* not JSON */ }
+    const text = `El modelo ${cfg.model} respondió con un error (${res.status})${message ? ': ' + message : ''}.`;
+    throw res.status === 429 || res.status >= 500 ? busyError(text, res.status) : new Error(text);
+  }
+  let text = '';
+  let finish = null;
+  if (!(res.headers.get('content-type') || '').includes('event-stream')) {
+    const j = await res.json();
+    text = j.choices?.[0]?.message?.content || '';
+    finish = j.choices?.[0]?.finish_reason;
+    onText && onText(text);
+  } else {
+    await readSSE(res, (ev) => {
+      const c = ev.choices?.[0];
+      if (!c) return;
+      const d = c.delta?.content;
+      if (typeof d === 'string' && d) { text += d; onText && onText(d); }
+      if (c.finish_reason) finish = c.finish_reason;
+    });
+  }
+  // Reasoning models may think out loud first.
+  text = text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  return { text, stopReason: finish === 'length' ? 'max_tokens' : finish === 'content_filter' ? 'refusal' : 'end' };
 }
 
 async function claudeStreamText({ system, userText, maxTokens = 8000 }, apiKey, onText) {
@@ -362,27 +495,125 @@ async function claudeWebAgent({ system, userText, maxFetch = 3, maxSearch = 4, e
  */
 async function researchCompany(fuente, engine, { onStep } = {}) {
   let userText = `Empresa: ${fuente}`;
-  if (engine.provider === 'gemini') {
-    // Gemini's free tier can read pages but not search: find the official
-    // site first, then hand those pages over to be read.
+  let text;
+  let sitePhotos = [];
+  let siteHome = null;
+  if (engine.provider !== 'claude') {
+    // Gemini's free tier and other models can read pages but not search: find the official
+    // site first, read it (text and photos) and hand it over.
     const urls = await guessOfficialUrls(fuente, engine);
     if (urls.length) onStep && onStep(`Web oficial: ${urls.map(shortUrl).join(', ')}`);
-    userText += urls.length
-      ? `\n\nNo tienes buscador. Lee estas páginas (son las candidatas a su web oficial; descarta las que no sean de esta empresa):\n${urls.join('\n')}`
-      : '\n\nNo tienes buscador ni web: trabaja con lo que sepas con seguridad de esta empresa y deja fuera lo dudoso.';
+    const site = urls.length ? await readOfficialSite(urls, onStep) : { pages: [], photos: [] };
+    sitePhotos = site.photos;
+    siteHome = site.home || null;
+    if (site.pages.length) {
+      userText += [
+        '',
+        '',
+        'No tienes buscador. Esto es lo que dice ahora su web oficial (descarta lo que no sea de esta empresa):',
+        ...site.pages.map(pg => `\n--- ${pg.url}${pg.title ? ` · ${pg.title}` : ''}\n${pg.content}`),
+        '',
+        site.photos.length
+          ? `Fotos de su web. Para "imagenes" elige de esta lista (copia la URL exacta) las 8–12 que mejor sirvan para redes: viñedo, bodega, barricas, botellas, platos, personas, paisaje. Nada de logos, iconos ni banners con texto:\n${site.photos.map((ph, i) => `${i + 1}. ${ph.url}${ph.alt ? ` (${ph.alt})` : ''}`).join('\n')}`
+          : 'No he encontrado fotos en su web: deja "imagenes" vacío.',
+      ].join('\n');
+      onStep && onStep('Sacando su marca, productos y ofertas');
+      ({ text } = await streamText({ system: RESEARCH_SYSTEM, userText, maxTokens: 12000 }, engine));
+    } else {
+      userText += urls.length
+        ? `\n\nNo tienes buscador. Lee estas páginas (son las candidatas a su web oficial; descarta las que no sean de esta empresa):\n${urls.join('\n')}`
+        : '\n\nNo tienes buscador ni web: trabaja con lo que sepas con seguridad de esta empresa y deja fuera lo dudoso.';
+    }
   }
-  const text = await runWebAgent({ system: RESEARCH_SYSTEM, userText, maxFetch: 5, maxSearch: 6 }, engine, onStep);
+  if (!text) text = await runWebAgent({ system: RESEARCH_SYSTEM, userText, maxFetch: 5, maxSearch: 6 }, engine, onStep);
   let ficha = extractJsonObject(text);
   if (!ficha || !ficha.nombre) {
     onStep && onStep('Ordenando la ficha');
     ficha = await repairJson(text, RESEARCH_SYSTEM.slice(RESEARCH_SYSTEM.lastIndexOf('{\n  "nombre"')), engine);
   }
   if (!ficha || !ficha.nombre) throw new Error('El agente no devolvió una ficha válida. Vuelve a intentarlo.');
-  return normalizeFicha(ficha);
+  ficha = normalizeFicha(ficha);
+  // Always keep real photos from the site, even if the model listed few.
+  if (ficha.imagenes.length < 6 && sitePhotos.length) {
+    const have = new Set(ficha.imagenes.map(i => i.url));
+    for (const ph of sitePhotos) {
+      if (ficha.imagenes.length >= 10) break;
+      if (!have.has(ph.url)) ficha.imagenes.push({ url: ph.url, que: ph.alt || 'Foto de su web' });
+    }
+  }
+  if (!ficha.web && siteHome) ficha.web = siteHome;
+  return ficha;
 }
 
 const FICHA_LISTS = ['publicos', 'productos', 'ofertas', 'datos', 'temas', 'fuentes', 'expresiones', 'evitar', 'diferencias', 'nombres', 'redes_sociales'];
 const LETRAS = ['clasica', 'moderna', 'artesanal'];
+
+// ── Reading a site from the browser (free, no key) ─────────────────────────
+// Jina Reader (r.jina.ai) returns a page as text, with its images, and allows
+// cross-origin requests. Without a key it allows 20 pages a minute per visitor.
+const READER = 'https://r.jina.ai/';
+const PAGE_HINTS = /historia|nosotros|quienes|quiénes|about|bodega|vinos|wines|productos|tienda|shop|enoturismo|visitas|carta|menu|restaurante|experiencias/i;
+
+async function readPage(url) {
+  try {
+    const res = await fetch(READER + url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const d = json.data || json;
+    const content = String(d.content || '');
+    if (content.length < 200) return null;
+    const photos = [];
+    const add = (src, alt) => {
+      try {
+        const abs = new URL(String(src), d.url || url).href.replace(/^http:/, 'https:');
+        const size = abs.match(/-(\d+)x(\d+)\.\w+(\?|$)/);
+        const small = size && Math.min(+size[1], +size[2]) < 400; // thumbnails
+        if (/\.(jpe?g|png|webp)(\?|$)/i.test(abs) && validPhotoUrl(abs) && !small && !/banner|placeholder|sprite|pixel|avatar|payment|tarjeta/i.test(abs)) {
+          photos.push({ url: abs, alt: String(alt || '').replace(/^Image \d+:?\s*/i, '').slice(0, 80) });
+        }
+      } catch {}
+    };
+    if (d.images && typeof d.images === 'object') for (const [alt, src] of Object.entries(d.images)) add(src, alt);
+    for (const m of content.matchAll(/!\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)/g)) add(m[2], m[1]);
+    const links = [...content.matchAll(/\]\((https?:\/\/[^\s)]+)\)/g)].map(m => m[1]);
+    const text = content.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\]\((https?:\/\/[^\s)]+)\)/g, ']').replace(/\n{3,}/g, '\n\n');
+    return { url: d.url || url, title: d.title || '', content: text.slice(0, 9000), photos, links };
+  } catch {
+    return null;
+  }
+}
+
+// Reads the home page plus up to 3 useful pages of the same site.
+async function readOfficialSite(urls, onStep) {
+  onStep && onStep('Leyendo su web');
+  const first = await readPage(urls[0]);
+  const pages = first ? [first] : [];
+  let host = '';
+  try { host = new URL(first ? first.url : urls[0]).hostname.replace(/^www\./, ''); } catch {}
+  const more = urls.slice(1);
+  if (first) {
+    for (const l of first.links) {
+      if (more.length >= 3) break;
+      try {
+        const u = new URL(l);
+        if (u.hostname.replace(/^www\./, '') === host && PAGE_HINTS.test(u.pathname) && !more.includes(l) && l !== first.url) more.push(l);
+      } catch {}
+    }
+  }
+  const rest = await Promise.all(more.slice(0, 3).map(readPage));
+  pages.push(...rest.filter(Boolean));
+  // Unique photos, without WordPress size variants of the same file.
+  const seen = new Set();
+  const photos = [];
+  for (const ph of pages.flatMap(p => p.photos)) {
+    const key = ph.url.replace(/-\d+x\d+(?=\.\w+(\?|$))/, '').replace(/\.webp$/, '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    photos.push(ph);
+  }
+  if (pages.length) onStep && onStep(`${pages.length} páginas leídas, ${photos.length} fotos encontradas`);
+  return { pages, photos: photos.slice(0, 30), home: first ? first.url : null };
+}
 
 // Fills in missing fields so older profiles and short answers still work.
 // Candidate pages of a company's official site, for engines without search.
