@@ -99,6 +99,8 @@ const PROSPECT_GROUPS = {
       updateMode();
     });
   }
+  document.querySelectorAll('.preset-btn').forEach(b => b.addEventListener('click', () => applyPreset(b.dataset.preset)));
+  $('test-ai-btn').addEventListener('click', testConnection);
   apiKeyInput.addEventListener('input', () => {
     const key = apiKeyInput.value.trim();
     const storage = ENGINES[currentProvider()].storage;
@@ -225,6 +227,59 @@ function backupConfigs() {
   if (demoMode()) list.push({ label: 'el modelo de respaldo', base: `${DEMO_PROXY.replace(/\/$/, '')}/openai/v1`, model: 'respaldo', key: '' });
   list.push(OVH_BACKUP);
   return list;
+}
+
+// One-click setups for "Otro modelo".
+const PRESETS = {
+  freellm: { base: 'http://127.0.0.1:31415/v1', model: '' },
+  ovh:     { base: OVH_BACKUP.base, model: OVH_BACKUP.models[0], key: '' },
+};
+async function applyPreset(name) {
+  const p = PRESETS[name];
+  $('other-base').value = p.base;
+  localStorage.setItem(OTHER_BASE, p.base);
+  if (p.model) { $('other-model').value = p.model; localStorage.setItem(OTHER_MODEL, p.model); }
+  if (p.key !== undefined) { apiKeyInput.value = p.key; localStorage.removeItem(ENGINES.openai.storage); }
+  updateMode();
+  const names = await listModels(p.base, apiKeyInput.value.trim());
+  $('other-models').innerHTML = names.map(n => `<option value="${esc(n)}"></option>`).join('');
+  const result = $('test-ai-result');
+  result.className = 'hint';
+  result.textContent = names.length
+    ? `${names.length} modelos disponibles: elige uno en «Modelo».`
+    : name === 'freellm' ? 'Abre FreeLLM API, copia tu clave unificada en el campo de clave y escribe el nombre de un modelo de texto.' : '';
+  if (!$('other-model').value) $('other-model').focus();
+}
+
+// The model names an OpenAI-compatible API offers (GET /models), if it says.
+async function listModels(base, key) {
+  try {
+    const res = await fetch(base.replace(/\/+$/, '') + '/models', { headers: key ? { authorization: `Bearer ${key}` } : {} });
+    if (!res.ok) return [];
+    const j = await res.json();
+    return (j.data || j.models || []).map(m => m.id || m.name).filter(Boolean).slice(0, 200);
+  } catch { return []; }
+}
+
+// Sends a one-line question to the chosen engine and says who answered.
+async function testConnection() {
+  const result = $('test-ai-result');
+  if (!agentReady()) { result.className = 'hint bad'; result.textContent = 'Falta la clave o el modelo.'; return; }
+  result.className = 'hint';
+  result.textContent = 'Probando…';
+  const engine = getEngine();
+  let answeredBy = currentProvider() === 'openai' ? otherConfig().model : currentProvider() === 'claude' ? 'Claude' : demoMode() ? 'Gemini (modo demo)' : 'Gemini';
+  engine.onBackup = (name) => { answeredBy = `${name} (Gemini saturado)`; };
+  const t0 = performance.now();
+  try {
+    const { text } = await streamText({ system: 'Responde solo con la palabra: listo', userText: 'Di listo.', maxTokens: 1000 }, engine);
+    if (!text.trim()) throw new Error('Respuesta vacía.');
+    result.className = 'hint ok';
+    result.textContent = `✓ Responde ${answeredBy} en ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  } catch (err) {
+    result.className = 'hint bad';
+    result.textContent = `✗ ${err.message}`;
+  }
 }
 
 // Only offer the networks where the chosen format exists.
