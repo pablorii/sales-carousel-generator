@@ -376,6 +376,7 @@ function modelFreeAt(cfg, model) {
 async function callBackups(opts, engine, onText) {
   const deadline = Date.now() + BACKUP_PATIENCE_MS;
   let last;
+  let ownError = null; // what the user's own model said, which matters more than the last backup's
   for (;;) {
     let soonest = Infinity;
     for (const cfg of engine.backups || []) {
@@ -393,8 +394,10 @@ async function callBackups(opts, engine, onText) {
           return out;
         } catch (err) {
           last = err;
+          if (cfg === (engine.backups || [])[0] && engine.provider === 'openai' && !ownError) ownError = err;
           if (err.status === 429 || err.status >= 500 || (cfg.gemini && err.busy)) {
-            const rest = (err.retryAfter || 60) * 1000;
+            // Rest a minute or two at most, so the call can wait and retry instead of giving up.
+            const rest = Math.min(err.retryAfter || 60, 120) * 1000;
             modelRest.set(id, Date.now() + rest);
             soonest = Math.min(soonest, Date.now() + rest);
           } else if (err.status === 0 || err.status === undefined) {
@@ -413,6 +416,9 @@ async function callBackups(opts, engine, onText) {
     await new Promise(r => setTimeout(r, wait));
   }
   engine.onWait && engine.onWait(0);
+  if (ownError && last && ownError !== last) {
+    throw new Error(`Tu modelo falló: ${ownError.message} Y el respaldo tampoco respondió: ${last.message}`);
+  }
   throw last || new Error('No hay ningún modelo de respaldo configurado.');
 }
 
@@ -429,7 +435,7 @@ const OVH_BACKUP = {
 // ── Any OpenAI-compatible model (FreeLLM API, Groq, OpenRouter, Ollama…) ──
 // cfg = { base: 'http://127.0.0.1:31415/v1', model, key? }. No web tools:
 // research reads the official site through the reader instead.
-async function openaiStreamText({ system, userText }, cfg, onText) {
+async function openaiStreamText({ system, userText, maxTokens = 4000 }, cfg, onText) {
   const url = cfg.base.replace(/\/+$/, '') + '/chat/completions';
   let res;
   try {
@@ -443,6 +449,8 @@ async function openaiStreamText({ system, userText }, cfg, onText) {
       body: JSON.stringify({
         model: cfg.model,
         stream: true,
+        // Free tiers count the answer's budget against small per-request limits.
+        max_tokens: Math.min(maxTokens, 8000),
         messages: [{ role: 'system', content: system }, { role: 'user', content: userText }],
       }),
     });
@@ -452,7 +460,7 @@ async function openaiStreamText({ system, userText }, cfg, onText) {
   if (!res.ok) {
     let message = '';
     try { const j = await res.json(); message = j.error?.message || j.message || ''; } catch { /* not JSON */ }
-    const text = `El modelo ${cfg.model} respondió con un error (${res.status})${message ? ': ' + message : ''}.`;
+    const text = `El modelo ${cfg.model === 'auto' ? 'automático' : cfg.model} respondió con un error (${res.status})${message ? ': ' + message : ''}.`;
     const err = res.status === 429 || res.status >= 500 ? busyError(text, res.status) : new Error(text);
     err.status = res.status;
     const after = Number(res.headers.get('retry-after'));
@@ -468,6 +476,11 @@ async function openaiStreamText({ system, userText }, cfg, onText) {
     onText && onText(text);
   } else {
     await readSSE(res, (ev) => {
+      if (ev.error) {
+        const err = busyError(`El modelo ${cfg.model === 'auto' ? 'automático' : cfg.model} falló a mitad de respuesta: ${ev.error.message || ev.error}`, 502);
+        err.status = 502;
+        throw err;
+      }
       const c = ev.choices?.[0];
       if (!c) return;
       const d = c.delta?.content;
@@ -477,6 +490,7 @@ async function openaiStreamText({ system, userText }, cfg, onText) {
   }
   // Reasoning models may think out loud first.
   text = text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  if (!text) { const err = busyError(`El modelo ${cfg.model === 'auto' ? 'automático' : cfg.model} devolvió una respuesta vacía.`, 502); err.status = 502; throw err; }
   return { text, stopReason: finish === 'length' ? 'max_tokens' : finish === 'content_filter' ? 'refusal' : 'end' };
 }
 
@@ -564,7 +578,7 @@ async function researchCompany(fuente, engine, { onStep } = {}) {
     readUrls = [...site.pages.map(pg => pg.url), ...pub.map(pg => pg.url)];
     if (site.pages.length) {
       // Keep the prompt within what free models take: share ~45k characters among the pages.
-      const budget = engine.provider === 'gemini' ? 45000 : 18000; // other models have smaller limits
+      const budget = engine.provider === 'gemini' ? 45000 : 12000; // other models have smaller limits
       const per = Math.max(1500, Math.floor(budget / site.pages.length));
       userText += [
         '',
