@@ -91,7 +91,6 @@
               <p id="company-notice" class="company-notice hidden"></p>
             </div>
             <div class="company-actions">
-              <button id="guide-btn" class="btn-secondary btn-sm" title="Un PDF con su ficha, su marca, el calendario y todas sus piezas">Guía PDF</button>
               <button id="toggle-ficha-btn" class="btn-secondary btn-sm">Ver ficha</button>
               <button id="delete-company-btn" class="btn-secondary btn-sm danger">Eliminar</button>
             </div>
@@ -136,21 +135,25 @@
             </div>
 
             <div class="order">
-              <div class="order-title">Pieza suelta</div>
+              <div class="order-title">Pedir contenido</div>
+              <textarea id="one-idea" rows="2" placeholder="¿Qué quieres? Ej.: una guía de la bodega, un reel de la vendimia, 3 stories…"></textarea>
+              <textarea id="one-refs" rows="2" placeholder="Referencias (opcional): enlaces o textos de contenidos a imitar"></textarea>
               <div class="order-row">
                 <select id="one-format" aria-label="Formato">
+                  <option value="auto">Formato: según lo que pidas</option>
                   <option value="carousel">Carrusel</option>
                   <option value="post">Publicación</option>
                   <option value="story">Story</option>
                   <option value="reel">Reel</option>
+                  <option value="guia">Guía de la bodega (PDF)</option>
                 </select>
                 <select id="one-network" aria-label="Red">
+                  <option value="auto">Red: la que encaje</option>
                   <option value="instagram">Instagram</option>
                   <option value="tiktok">TikTok</option>
                   <option value="linkedin">LinkedIn</option>
                 </select>
               </div>
-              <input type="text" id="one-idea" placeholder="Idea (opcional): vendimia 2026, nueva añada…" />
               <button id="one-btn" class="btn-primary">Crear</button>
             </div>
           </div>
@@ -160,6 +163,7 @@
             <button class="tab active" data-tab="pending" role="tab">Pendientes <span id="count-pending" class="count">0</span></button>
             <button class="tab" data-tab="approved" role="tab">Aprobadas <span id="count-approved" class="count">0</span></button>
             <button class="tab" data-tab="discarded" role="tab">Descartadas <span id="count-discarded" class="count">0</span></button>
+            <button class="tab" data-tab="guide" role="tab">Guía <span id="count-guide" class="count">0</span></button>
           </nav>
           <div id="piece-list" class="piece-list"></div>
           </div>

@@ -627,6 +627,24 @@ async function readPage(url) {
   }
 }
 
+// References the user pastes (links or text) to imitate: links are read
+// through Jina Reader; what can't be read (e.g. a private post) stays as a link.
+async function readReferences(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  const urls = [...new Set(raw.match(/https?:\/\/\S+/g) || [])].slice(0, 3);
+  const notes = raw.replace(/https?:\/\/\S+/g, ' ').replace(/\s+/g, ' ').trim();
+  const parts = [];
+  for (const url of urls) {
+    const page = await readPage(url);
+    parts.push(page
+      ? `- ${url}${page.title ? ` («${page.title}»)` : ''}:\n${page.content.replace(/\s+/g, ' ').slice(0, 1500)}`
+      : `- ${url} (no se pudo leer; usa lo que sepas de ese contenido)`);
+  }
+  if (notes) parts.push(`- Nota o texto del usuario: ${notes.slice(0, 2000)}`);
+  return parts.join('\n');
+}
+
 // Reads the home page plus up to 3 useful pages of the same site.
 async function readOfficialSite(urls, onStep) {
   onStep && onStep('Leyendo su web');
@@ -750,14 +768,63 @@ Reglas:
 - Reparte las piezas por el periodo indicado, sin dos piezas a la misma hora el mismo día, y elige la mejor hora para el público y la red de cada pieza (p. ej. LinkedIn en horario laboral entre semana; Instagram y TikTok a mediodía o por la tarde-noche; hostelería fuera de las horas de servicio). Es una hora sugerida, no un dato medido.
 - Cada pieza tiene una estructura: un punto por slide, pantalla o escena, en orden.
 - Respeta lo que el usuario pida (número de piezas, formato, red, idea).
+- Referencias: para cada pieza piensa en un contenido real parecido que conozcas y que funcione (la cuenta de otra bodega o marca, una campaña, una guía de enoturismo, un formato de moda en la red) y anota qué tomar de él: estructura, ritmo, tipo de gancho o recurso visual. Nunca copies frases ni nombres de otra marca: todo se cuenta con lo de ESTA empresa.
+- Si el usuario da referencias propias, mandan ellas: imita su estructura, tono y recursos, adaptados a esta empresa.
 
 Responde SOLO con un objeto JSON, sin markdown:
-{"piezas": [{"formato": "carousel|post|story|reel", "red": "instagram|linkedin|tiktok", "fecha": "AAAA-MM-DD", "hora": "HH:MM", "motivo_hora": "por qué esa hora, máximo 12 palabras", "tema": "título interno, máximo 12 palabras", "objetivo": "qué busca la pieza, máximo 15 palabras", "angulo": "el enfoque en una frase, con el elemento concreto de la ficha en el que se apoya", "estructura": ["propósito de cada slide, pantalla o escena"]}]}`;
+{"piezas": [{"formato": "carousel|post|story|reel", "red": "instagram|linkedin|tiktok", "fecha": "AAAA-MM-DD", "hora": "HH:MM", "motivo_hora": "por qué esa hora, máximo 12 palabras", "tema": "título interno, máximo 12 palabras", "objetivo": "qué busca la pieza, máximo 15 palabras", "angulo": "el enfoque en una frase, con el elemento concreto de la ficha en el que se apoya", "referencia": "contenido real parecido y qué tomar de él, máximo 25 palabras", "estructura": ["propósito de cada slide, pantalla o escena"]}]}`;
 
 /**
  * Plans content pieces for a company.
  * request: { piezas, dias, campana?, formato?, red?, idea?, redes[] }
  */
+// ── The company's guide: a story by chapters, told in its own pieces ─────
+const GUIDE_SYSTEM = `Eres el editor de contenidos de una bodega (o empresa) española. Con su ficha diseñas la GUÍA DE LA PROPIA BODEGA: un relato que se lee de principio a fin, como un pequeño libro de la casa que la bodega puede enseñar, regalar o compartir. Cada capítulo se cuenta con una o dos piezas visuales (carruseles), que luego se escriben una a una con su marca y sus fotos.
+
+Reglas:
+- Capítulos que cuenten ESTA bodega y no otra: su origen y su gente, su tierra y su D.O., sus viñas y variedades, cómo trabajan, sus vinos (con nombre), la experiencia de visitarla o comprarla… Títulos propios, nada genérico ("Introducción", "Nuestros productos").
+- Hilo narrativo: cada capítulo empieza donde acabó el anterior. La apertura invita a entrar; el cierre invita a venir, probar o comprar con algo concreto de la ficha.
+- Primera persona del plural, con el tono y las expresiones de la ficha. Solo datos de la ficha: no inventes.
+- Cada pieza: formato "carousel" (de 4 a 8 slides) o "post" (1 slide, para un dato o una cita potente). La estructura dice qué cuenta cada slide, en orden.
+
+- Referencias: para cada pieza piensa en un contenido real parecido que conozcas y que funcione (la cuenta de otra bodega o marca, una campaña, una guía de enoturismo, un formato de moda en la red) y anota qué tomar de él: estructura, ritmo, tipo de gancho o recurso visual. Nunca copies frases ni nombres de otra marca: todo se cuenta con lo de ESTA empresa.
+- Si el usuario da referencias propias, mandan ellas: imita su estructura, tono y recursos, adaptados a esta empresa.
+
+Responde SOLO con JSON, sin markdown:
+{"titulo": "título de la guía, máximo 8 palabras", "subtitulo": "máximo 14 palabras", "apertura": "2 o 3 frases de bienvenida", "capitulos": [{"titulo": "máximo 6 palabras", "intro": "2 o 3 frases que hilan con lo anterior", "piezas": [{"formato": "carousel|post", "tema": "título de la pieza", "objetivo": "qué debe sentir o saber el lector", "angulo": "cómo se cuenta", "referencia": "contenido real parecido y qué tomar de él, máximo 25 palabras", "estructura": ["qué cuenta cada slide"]}]}], "cierre": "2 frases de despedida e invitación"}`;
+
+async function planGuideOutline(ficha, { capitulos = 5, enfoque = '', referencias = '' }, engine) {
+  const userText = [
+    describeFicha(ficha),
+    '',
+    `Guía en ${capitulos} capítulos, con 1 o 2 piezas por capítulo.`,
+    enfoque && `Enfoque de la guía: ${enfoque}.`,
+    referencias && `Referencias que el usuario quiere que imites (adaptadas a esta empresa):\n${referencias}`,
+  ].filter(Boolean).join('\n');
+  const { text } = await streamText({ system: GUIDE_SYSTEM, userText, maxTokens: 12000 }, engine);
+  let guide = extractJsonObject(text);
+  if (!guide || !Array.isArray(guide.capitulos)) guide = await repairJson(text, GUIDE_SYSTEM.slice(GUIDE_SYSTEM.indexOf('{"titulo"')), engine);
+  if (!guide || !Array.isArray(guide.capitulos) || !guide.capitulos.length) throw new Error('El agente no devolvió una guía válida. Vuelve a intentarlo.');
+  const fixPiece = (p) => {
+    const formato = p.formato === 'post' ? 'post' : 'carousel';
+    const [min, max] = formato === 'post' ? [1, 1] : [4, 8];
+    let estructura = (Array.isArray(p.estructura) ? p.estructura : []).map(String).filter(Boolean).slice(0, max);
+    while (estructura.length < min) estructura.push(estructura.length ? 'Sigue el relato con un detalle concreto' : 'Abre el capítulo');
+    return { formato, red: 'instagram', tema: String(p.tema || 'Capítulo'), objetivo: String(p.objetivo || ''), angulo: String(p.angulo || ''), referencia: String(p.referencia || '').slice(0, 240), estructura };
+  };
+  return {
+    titulo: String(guide.titulo || `La guía de ${ficha.nombre}`),
+    subtitulo: String(guide.subtitulo || ''),
+    apertura: String(guide.apertura || ''),
+    cierre: String(guide.cierre || ''),
+    capitulos: guide.capitulos.slice(0, 8).map(c => ({
+      titulo: String(c.titulo || '').slice(0, 80),
+      intro: String(c.intro || ''),
+      piezas: (Array.isArray(c.piezas) ? c.piezas : []).slice(0, 2).map(fixPiece),
+    })).filter(c => c.piezas.length),
+  };
+}
+
 async function planContent(ficha, request, recentTopics, engine) {
   const start = new Date();
   start.setDate(start.getDate() + 1);
@@ -775,6 +842,7 @@ async function planContent(ficha, request, recentTopics, engine) {
     request.formato && `Formato pedido: ${request.formato}`,
     request.red && `Red pedida: ${request.red}`,
     request.idea && `Idea del usuario: ${request.idea}`,
+    request.referencias && `Referencias que el usuario quiere que imites (adaptadas a esta empresa):\n${request.referencias}`,
     recentTopics.length ? `Temas ya creados (no repetir):\n${recentTopics.map(t => `- ${t}`).join('\n')}` : '',
   ].filter(Boolean);
 
@@ -808,6 +876,8 @@ function normalizePlanItem(p, request, start, end) {
     tema:     String(p.tema || 'Sin título'),
     objetivo: String(p.objetivo || ''),
     angulo:   String(p.angulo || ''),
+    referencia: String(p.referencia || '').slice(0, 240),
+    referenciasUsuario: request.referencias || '',
     estructura,
   };
 }
@@ -876,6 +946,8 @@ async function writePiece(ficha, item, engine, { onSlide, revision } = {}) {
     `Tema: ${item.tema}`,
     `Objetivo: ${item.objetivo}`,
     `Enfoque: ${item.angulo}`,
+    item.referencia && `Referencia a seguir (toma su estructura, ritmo o recurso, nunca sus frases): ${item.referencia}`,
+    item.referenciasUsuario && `Contenidos que el cliente quiere que imites, adaptados a esta empresa (estructura, tono y recursos; nunca copies frases ni nombres de otras marcas):\n${item.referenciasUsuario}`,
     ficha.imagenes && ficha.imagenes.length
       ? `Fotos reales de la empresa (usa su número en "foto"):\n${ficha.imagenes.map((im, i) => `${i + 1}. ${im.que || 'foto'}`).join('\n')}`
       : 'No hay fotos reales: "foto" siempre null.',
