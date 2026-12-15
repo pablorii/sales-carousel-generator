@@ -164,13 +164,16 @@ function richWords(html) {
   const words = [];
   const parts = String(html || '').replace(/<br\s*\/?>/gi, ' ').split(/(<\/?em>)/i);
   let em = false;
+  let prevEndsWord = false; // the text before this tag ended without a space
   for (const part of parts) {
     if (/^<em>$/i.test(part))   { em = true;  continue; }
     if (/^<\/em>$/i.test(part)) { em = false; continue; }
     const text = decodeEntities(part.replace(/<[^>]+>/g, ''));
-    // A word right after </em> with no space ("ella</em>.") is glued to it.
-    const glueFirst = words.length && /^\S/.test(text);
+    if (!text) continue;
+    // Only a word written right against the previous one ("ella</em>.") is glued to it.
+    const glueFirst = words.length && prevEndsWord && /^\S/.test(text);
     text.split(/\s+/).filter(Boolean).forEach((w, i) => words.push({ text: w, em, glue: glueFirst && i === 0 }));
+    prevEndsWord = /\S$/.test(text);
   }
   return words;
 }
@@ -550,207 +553,112 @@ function saveBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-// ── Company guide (A4 PDF): profile, calendar and every piece ─────────────
-// Pages are drawn on canvas and written with buildPDF, like the carousels.
-const GUIDE_W = 1240;   // A4 at 150 dpi
-const GUIDE_H = 1754;
-const GUIDE_M = 110;    // margin
+// ── The company's own guide, as a PDF of brand slides ────────────────────
+// Every page is a slide in the company's colours, lettering and photos, like
+// its carousels: who they are, their wines, their visits, how they speak and
+// their calendar with each publication ready to post. Made to hand over.
+const GUIDE_FORMAT = 'guia';
 
 function stripHtml(html) {
   return decodeEntities(String(html || '').replace(/<[^>]+>/g, ''));
 }
 
-// Lays text out over as many pages as it needs.
-class GuideWriter {
-  constructor(pal, name) {
-    this.pal = pal;
-    this.name = name;
-    this.pages = [];
-    this.newPage();
-  }
-  newPage() {
-    const c = document.createElement('canvas');
-    c.width = GUIDE_W;
-    c.height = GUIDE_H;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, GUIDE_W, GUIDE_H);
-    ctx.fillStyle = this.pal.themes.hook.bg1;
-    ctx.fillRect(0, 0, GUIDE_W, 14);
-    ctx.font = `500 20px ${FONT_STACK}`;
-    ctx.fillStyle = '#8a8a8a';
-    ctx.textBaseline = 'alphabetic';
-    if (this.pages.length) ctx.fillText(`${this.name} · Guía de contenido`, GUIDE_M, GUIDE_H - 60);
-    ctx.textAlign = 'right';
-    ctx.fillText(String(this.pages.length + 1), GUIDE_W - GUIDE_M, GUIDE_H - 60);
-    ctx.textAlign = 'left';
-    this.pages.push(c);
-    this.ctx = ctx;
-    this.y = GUIDE_M;
-  }
-  room(h) {
-    if (this.y + h > GUIDE_H - 120) this.newPage();
-  }
-  lines(text, font, maxW) {
-    this.ctx.font = font;
-    const out = [];
-    for (const para of String(text).split('\n')) {
-      let line = '';
-      for (const word of para.split(/\s+/).filter(Boolean)) {
-        const test = line ? `${line} ${word}` : word;
-        if (this.ctx.measureText(test).width > maxW && line) { out.push(line); line = word; }
-        else line = test;
-      }
-      out.push(line);
-    }
-    return out;
-  }
-  text(text, { size = 24, weight = 400, color = '#222222', font = FONT_STACK, gap = 14, indent = 0, lineH = 1.45 } = {}) {
-    if (!text) return;
-    const f = `${weight} ${size}px ${font}`;
-    const lh = Math.round(size * lineH);
-    for (const line of this.lines(text, f, GUIDE_W - 2 * GUIDE_M - indent)) {
-      this.room(lh);
-      this.ctx.font = f;
-      this.ctx.fillStyle = color;
-      this.ctx.fillText(line, GUIDE_M + indent, this.y + size);
-      this.y += lh;
-    }
-    this.y += gap;
-  }
-  heading(text, size = 46) {
-    this.room(size * 3);
-    this.y += 16;
-    this.text(text, { size, weight: 800, color: this.pal.themes.hook.bg1 === '#ffffff' ? '#222' : readableOn(this.pal.themes.hook.bg1, '#ffffff', 3), font: this.pal.font, gap: 10, lineH: 1.2 });
-    this.ctx.fillStyle = this.pal.themes.cta.btn;
-    this.ctx.fillRect(GUIDE_M, this.y, 90, 6);
-    this.y += 34;
-  }
-  label(text) {
-    this.room(80);
-    this.text(text.toUpperCase(), { size: 19, weight: 700, color: '#8a8a8a', gap: 4 });
-  }
-  list(items) {
-    for (const item of items) {
-      this.room(36);
-      this.ctx.fillStyle = this.pal.themes.cta.btn;
-      this.ctx.beginPath();
-      this.ctx.arc(GUIDE_M + 8, this.y + 16, 5, 0, Math.PI * 2);
-      this.ctx.fill();
-      this.text(item, { size: 24, indent: 30, gap: 6 });
-    }
-    this.y += 10;
-  }
-  image(canvas, x, y, w) {
-    const h = Math.round(canvas.height * (w / canvas.width));
-    this.ctx.drawImage(canvas, x, y, w, h);
-    this.ctx.strokeStyle = '#e4e4e4';
-    this.ctx.lineWidth = 2;
-    this.ctx.strokeRect(x, y, w, h);
-    return h;
-  }
+function clip(text, max) {
+  const t = stripHtml(text).trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '));
+  return (end > max * 0.5 ? cut.slice(0, end + 1) : cut.replace(/\s+\S*$/, '') + '…');
 }
 
-async function buildGuidePDF(company, pieces, labels) {
+// "Bodegas Protos" → "Bodegas <em>Protos</em>"
+function emLast(text) {
+  const words = stripHtml(text).split(' ');
+  if (words.length < 2) return `<em>${words[0] || ''}</em>`;
+  return `${words.slice(0, -1).join(' ')} <em>${words[words.length - 1]}</em>`;
+}
+
+// Splits a long text into pieces of at most `max` characters, at sentences.
+function chunks(text, max) {
+  const out = [];
+  let cur = '';
+  for (const part of stripHtml(text).split(/(?<=[.!?])\s+|\n+/)) {
+    if (!part.trim()) continue;
+    if ((cur + ' ' + part).length > max && cur) { out.push(cur.trim()); cur = part; }
+    else cur += ' ' + part;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out.flatMap(c => c.length > max ? [clip(c, max)] : [c]);
+}
+
+// A story or reel (9:16) shown centred on a 4:5 brand page.
+function framedCanvas(inner, pal) {
+  const c = document.createElement('canvas');
+  c.width = EXPORT_W;
+  c.height = EXPORT_H;
+  const ctx = c.getContext('2d');
+  const t = pal.themes.feature;
+  const grad = ctx.createLinearGradient(0, 0, EXPORT_W, EXPORT_H);
+  grad.addColorStop(0, t.bg1);
+  grad.addColorStop(1, t.bg2);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, EXPORT_W, EXPORT_H);
+  const h = EXPORT_H - 120;
+  const w = Math.round(inner.width * (h / inner.height));
+  ctx.drawImage(inner, (EXPORT_W - w) / 2, 60, w, h);
+  return c;
+}
+
+// guide = planGuide(): { titulo, subtitulo, apertura, cierre, capitulos: [{ titulo, intro, piezas: [{ piece, enlace }] }] }
+async function buildGuidePDF(company, guide) {
   const f = company.ficha;
   const pal = brandPalette(f);
   if (document.fonts) {
-    try { await Promise.all([document.fonts.load(`800 60px ${pal.font}`), document.fonts.load(`400 24px ${FONT_STACK}`)]); } catch {}
+    try { await Promise.all([document.fonts.load(`800 80px ${pal.font}`), document.fonts.load(`700 32px ${pal.font}`)]); } catch {}
+    await document.fonts.ready;
   }
   const logo = await loadLogo(pal.logo);
-  const g = new GuideWriter(pal, f.nombre);
-  const ctx = g.ctx;
+  const photos = (f.imagenes || []).map(i => i.url);
+  let pi = 0;
+  const nextPhoto = () => loadPhoto(photos.length ? photos[pi++ % photos.length] : null);
+  const page = (s, photo = null) => renderSlideCanvas({ theme: 'default', tag: null, headline: '', body: null, bullets: null, cta: null, sticker: null, ...s }, 0, 1, f.nombre, GUIDE_FORMAT, pal, logo, photo);
+  const pages = [];
 
-  // Cover in the brand's colours.
-  const cover = pal.themes.hook;
-  const grad = ctx.createLinearGradient(0, 0, 0, GUIDE_H);
-  grad.addColorStop(0, cover.bg1);
-  grad.addColorStop(1, cover.bg2);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, GUIDE_W, GUIDE_H);
-  if (logo) ctx.drawImage(logo, GUIDE_M, GUIDE_M + 40, 110, 110);
-  g.y = 560;
-  g.text('GUÍA DE CONTENIDO', { size: 26, weight: 700, color: cover.accent, gap: 20 });
-  g.text(f.nombre, { size: 92, weight: 800, color: cover.ink, font: pal.font, lineH: 1.1, gap: 30 });
-  g.text([f.denominacion && `D.O. ${f.denominacion}`, f.sector, f.ubicacion].filter(Boolean).join(' · '), { size: 32, color: cover.muted, gap: 50 });
-  const counts = labels.count(pieces);
-  g.text(counts, { size: 28, color: cover.ink, gap: 12 });
-  g.text(`Preparada el ${new Date().toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' })} con VineReach Studio`, { size: 22, color: cover.faint });
+  // Cover and welcome
+  pages.push(page({ layout: 'portada', theme: 'hook', headline: emLast(guide.titulo), body: guide.subtitulo || ([f.denominacion && `D.O. ${f.denominacion}`, f.ubicacion].filter(Boolean).join(' · ') || null) }, await nextPhoto()));
+  chunks(guide.apertura, 300).forEach(part => pages.push(page({ layout: 'cita', theme: 'problem', headline: clip(part, 300) })));
 
-  // Who they are and how they speak.
-  g.newPage();
-  g.heading('Quién es y cómo habla');
-  if (f.resumen) g.text(f.resumen, { size: 28, gap: 22 });
-  if (f.historia) { g.label('Historia'); g.text(f.historia); }
-  if (f.tono) { g.label('Tono'); g.text(f.tono); }
-  if ((f.expresiones || []).length) { g.label('Expresiones suyas'); g.list(f.expresiones); }
-  if ((f.evitar || []).length) { g.label('Qué evitar'); g.list(f.evitar); }
-  if ((f.diferencias || []).length) { g.label('Qué la diferencia'); g.list(f.diferencias); }
-  if ((f.publicos || []).length) { g.label('A quién habla'); g.list(f.publicos); }
-
-  g.heading('Su marca');
-  g.room(150);
-  const cols = (f.marca && f.marca.colores) || DEFAULT_BRAND.colores;
-  cols.forEach((c, i) => {
-    g.ctx.fillStyle = c;
-    g.ctx.fillRect(GUIDE_M + i * 220, g.y, 190, 100);
-    g.ctx.strokeStyle = '#e4e4e4';
-    g.ctx.strokeRect(GUIDE_M + i * 220, g.y, 190, 100);
-    g.ctx.font = `500 20px ${FONT_STACK}`;
-    g.ctx.fillStyle = '#555';
-    g.ctx.fillText(c.toUpperCase(), GUIDE_M + i * 220, g.y + 130);
-  });
-  g.y += 170;
-  g.text(`Letra: ${{ clasica: 'clásica, con serifa', moderna: 'moderna, sin serifa', artesanal: 'artesanal' }[(f.marca && f.marca.letra) || 'moderna']}.`);
-
-  if ((f.productos || []).length || (f.ofertas || []).length) {
-    g.heading('Qué vende');
-    if ((f.productos || []).length) { g.label('Productos y servicios'); g.list(f.productos); }
-    if ((f.ofertas || []).length) { g.label('Ofertas activas'); g.list(f.ofertas); }
-  }
-
-  // The calendar at a glance.
-  g.newPage();
-  g.heading('Calendario');
-  if (!pieces.length) g.text('Aún no hay piezas. Pide un calendario en el Studio y vuelve a descargar la guía.');
-  for (const p of pieces) {
-    g.room(130);
-    g.text(labels.when(p), { size: 21, weight: 700, color: '#555', gap: 0 });
-    g.text(stripHtml(p.tema), { size: 25, weight: 600, gap: 0 });
-    g.text(`${labels.format(p)} · ${labels.status(p)}`, { size: 20, color: '#8a8a8a', gap: 22 });
-  }
-
-  // Each piece with its slides, copy and hashtags.
-  for (const [i, p] of pieces.entries()) {
-    g.newPage();
-    g.text(`PIEZA ${i + 1} DE ${pieces.length} · ${labels.when(p).toUpperCase()}`, { size: 20, weight: 700, color: '#8a8a8a', gap: 8 });
-    g.heading(stripHtml(p.tema), 40);
-    g.text(`${labels.format(p)} · ${labels.status(p)}`, { size: 22, color: '#555', gap: 14 });
-    if (p.objetivo) { g.label('Objetivo'); g.text(p.objetivo); }
-    if (p.angulo) { g.label('Enfoque'); g.text(p.angulo); }
-    if (p.motivoHora) { g.label('Por qué a esa hora'); g.text(p.motivoHora); }
-
-    if ((p.slides || []).length) {
-      const canvases = await renderAllSlides(p.slides, f, p.formato);
-      const perRow = p.formato === 'story' || p.formato === 'reel' ? 4 : Math.min(4, Math.max(2, canvases.length));
-      const gap = 24;
-      const w = Math.floor((GUIDE_W - 2 * GUIDE_M - gap * (perRow - 1)) / perRow);
-      const h = Math.round(canvases[0].height * (w / canvases[0].width));
-      g.y += 10;
-      canvases.forEach((c, k) => {
-        if (k % perRow === 0) { g.room(h + gap); if (k) g.y += h + gap; }
-        g.image(c, GUIDE_M + (k % perRow) * (w + gap), g.y, w);
-      });
-      g.y += h + gap + 10;
-      if (p.formato === 'reel') {
-        g.label('Guion del reel');
-        p.slides.forEach((s, k) => g.text(`${k + 1}. ${s.tag ? s.tag + ' · ' : ''}${stripHtml(s.headline)}${s.body ? ' — ' + stripHtml(s.body) : ''}`, { size: 22, gap: 6 }));
-      }
+  for (const [ci, ch] of guide.capitulos.entries()) {
+    // Chapter opener
+    pages.push(page({ layout: 'portada', theme: ci % 2 ? 'solution' : 'hook', tag: `Capítulo ${ci + 1}`, headline: `<em>${ci + 1}.</em> ${stripHtml(ch.titulo)}`, body: ch.intro ? clip(ch.intro, 260) : null }, await nextPhoto()));
+    for (const { piece, enlace } of ch.piezas) {
+      if (enlace) pages.push(page({ layout: 'texto', theme: 'feature', tag: stripHtml(ch.titulo), headline: clip(enlace, 160) }));
+      const canvases = await renderAllSlides(piece.slides, f, piece.formato);
+      for (const c of canvases) pages.push(c.height === EXPORT_H ? c : framedCanvas(c, pal));
+      // The piece's own words, as the narrative text of that page
+      const caption = stripHtml(piece.caption).replace(/#\S+/g, '').trim();
+      if (caption) chunks(caption, 420).slice(0, 2).forEach(part => pages.push(page({ layout: 'texto', theme: 'default', tag: clip(piece.tema, 70), body: part, headline: '' })));
     }
-    if (p.caption) { g.label('Texto de la publicación'); g.text(stripHtml(p.caption)); }
-    if ((p.hashtags || []).length) { g.label('Hashtags'); g.text(p.hashtags.join(' '), { color: '#555' }); }
   }
 
-  const jpegs = await Promise.all(g.pages.map(c => canvasToBytes(c, 'image/jpeg', 0.9)));
-  return buildPDF(jpegs, GUIDE_W, GUIDE_H);
+  // Closing
+  const web = f.web ? f.web.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') : '';
+  pages.push(page({ layout: 'portada', theme: 'cta', headline: guide.cierre ? clip(guide.cierre, 200) : `Os esperamos en <em>${stripHtml(f.nombre)}</em>`, body: web || null }, await nextPhoto()));
+
+  // Page numbers
+  pages.forEach((c, i) => {
+    if (!i) return;
+    const ctx = c.getContext('2d');
+    ctx.font = `600 28px ${FONT_STACK}`;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = luminance(pal.themes.default.bg1) > 0.5 ? '#000000' : '#ffffff';
+    ctx.fillText(String(i + 1), EXPORT_W - 110, EXPORT_H - 60);
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+  });
+
+  const jpegs = await Promise.all(pages.map(c => canvasToBytes(c, 'image/jpeg', 0.9)));
+  return buildPDF(jpegs, EXPORT_W, EXPORT_H);
 }

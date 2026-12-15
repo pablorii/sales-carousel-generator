@@ -55,13 +55,19 @@ const Store = (() => {
       save();
     },
 
+    // Calendar and single pieces. Pieces written for the company's guide
+    // (guiaId) live apart: see guidePieces.
     pieces(companyId, status) {
       return data.pieces
-        .filter(p => p.companyId === companyId && (!status || [].concat(status).includes(p.status)))
+        .filter(p => p.companyId === companyId && !p.guiaId && (!status || [].concat(status).includes(p.status)))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     },
 
     piece: (id) => data.pieces.find(p => p.id === id) || null,
+
+    guidePieces(companyId) {
+      return data.pieces.filter(p => p.companyId === companyId && p.guiaId);
+    },
 
     addPiece(companyId, fields) {
       if (!this.company(companyId)) throw new Error('Empresa no encontrada.');

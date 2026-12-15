@@ -131,7 +131,6 @@ const PROSPECT_GROUPS = {
     $('toggle-ficha-btn').textContent = fichaCard.classList.contains('hidden') ? 'Ver ficha' : 'Ocultar ficha';
   });
   $('delete-company-btn').addEventListener('click', deleteCompany);
-  $('guide-btn').addEventListener('click', downloadGuide);
   planBtn.addEventListener('click', runPlan);
   oneBtn.addEventListener('click', runSingle);
   $('one-format').addEventListener('change', syncNetworkOptions);
@@ -293,10 +292,12 @@ async function testConnection() {
 
 // Only offer the networks where the chosen format exists.
 function syncNetworkOptions() {
-  const allowed = FORMATS[$('one-format').value].redes;
+  const fmt = $('one-format').value;
   const select = $('one-network');
+  select.disabled = fmt === 'guia';
+  const allowed = FORMATS[fmt] ? ['auto', ...FORMATS[fmt].redes] : ['auto', 'instagram', 'tiktok', 'linkedin'];
   [...select.options].forEach(o => { o.disabled = !allowed.includes(o.value); });
-  if (!allowed.includes(select.value)) select.value = allowed[0];
+  if (!allowed.includes(select.value)) select.value = 'auto';
 }
 
 function updateMode() {
@@ -324,7 +325,7 @@ function updateButtons() {
   prosBtn.disabled = !!kind || !ai;
   researchBtn.classList.toggle('loading', running.has('research'));
   planBtn.classList.toggle('loading', kind === 'plan');
-  oneBtn.classList.toggle('loading', kind === 'one');
+  oneBtn.classList.toggle('loading', kind === 'one' || kind === 'guide');
   prosBtn.classList.toggle('loading', kind === 'pros');
   [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.title = !ai ? 'Añade tu API key (Gemini es gratis) para usar el agente' : kind ? 'El agente está trabajando en esta empresa. Mientras, puedes pasar a otra.' : '');
 }
@@ -460,6 +461,8 @@ function renderPieces() {
     $(`count-${tab}`).textContent = Store.pieces(company.id, statuses).length;
   }
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === currentTab));
+  $('count-guide').textContent = Store.guidePieces(company.id).filter(p => p.status !== 'discarded').length;
+  if (currentTab === 'guide') return renderGuide(company);
 
   const pieces = Store.pieces(company.id, STATUS_GROUPS[currentTab]).sort(bySchedule);
   pieceList.innerHTML = '';
@@ -542,6 +545,7 @@ function pieceCard(piece, company) {
   </div>
   <h3 class="piece-title">${esc(piece.tema)}</h3>
   ${piece.objetivo ? `<p class="piece-goal">${esc(piece.objetivo)}${piece.campana ? ` · Campaña: ${esc(piece.campana)}` : ''}</p>` : ''}
+  ${piece.referencia || piece.referenciasUsuario ? `<p class="piece-goal piece-ref">Referencia: ${esc(piece.referenciasUsuario ? 'las tuyas' + (piece.referencia ? ' · ' + piece.referencia : '') : piece.referencia)}</p>` : ''}
 </div>
 <div class="piece-body">
   <div class="piece-preview"></div>
@@ -827,28 +831,106 @@ function createCompany() {
   }, 'research', 'research');
 }
 
-// A PDF guide with everything done for the active company.
-async function downloadGuide() {
-  const company = Store.active();
+// ── Guía de la bodega: a story by chapters, apart from the calendar ──────
+function runGuide(company, { capitulos = 5, enfoque = '', refsText = '' } = {}) {
   if (!company) return;
-  const pieces = Store.pieces(company.id)
-    .filter(p => ['draft', 'approved', 'published'].includes(p.status) && (p.slides || []).length)
-    .sort(bySchedule);
-  const statusLabel = { draft: 'Pendiente de aprobar', approved: 'Aprobada', published: 'Publicada' };
-  const plural = { carousel: 'carruseles', post: 'publicaciones', story: 'stories', reel: 'reels' };
-  const labels = {
-    when: (p) => p.fecha ? `${formatDay(p.fecha, true)}${p.hora ? ' · ' + p.hora : ''}` : 'Sin fecha',
-    format: (p) => `${FORMAT_LABEL[p.formato]} en ${NET_LABEL[p.red]}`,
-    status: (p) => statusLabel[p.status] || '',
-    count: (list) => {
-      if (!list.length) return 'Sin piezas todavía';
-      const c = {};
-      list.forEach(p => { c[p.formato] = (c[p.formato] || 0) + 1; });
-      return `${list.length} piezas: ` + Object.entries(c).map(([k, n]) => `${n} ${n > 1 ? plural[k] : FORMAT_LABEL[k].toLowerCase()}`).join(', ');
-    },
+  runTask(oneBtn, async () => {
+    const referencias = await loadReferences(company, refsText);
+    const steps = startLog(company.id);
+    refsStep(steps, referencias);
+    if (Store.active() && Store.active().id === company.id) { currentTab = 'guide'; renderPieces(); }
+    const planning = logTo(steps, `Pensando la guía de ${company.ficha.nombre}…`, 'active');
+    const outline = await planGuideOutline(company.ficha, {
+      capitulos,
+      enfoque: GUIDE_WORDS.test(enfoque) && enfoque.split(/\s+/).length <= 3 ? '' : enfoque,
+      referencias,
+    }, getEngine());
+    $('one-idea').value = '';
+    $('one-refs').value = '';
+    planning.textContent = `«${outline.titulo}»: ${outline.capitulos.map((c, i) => `${i + 1}. ${c.titulo}`).join(' · ')}`;
+    planning.dataset.state = 'done';
+
+    // A new guide replaces the previous one.
+    Store.guidePieces(company.id).forEach(p => Store.removePiece(p.id));
+    const guiaId = `guia-${Date.now()}`;
+    const chapters = outline.capitulos.map((c, ci) => ({
+      titulo: c.titulo,
+      intro: c.intro,
+      piezaIds: c.piezas.map(item => Store.addPiece(company.id, {
+        ...item, guiaId, referenciasUsuario: referencias, status: 'writing', fecha: null, hora: null,
+        campana: `Guía de ${company.ficha.nombre}, capítulo ${ci + 1} de ${outline.capitulos.length}: «${c.titulo}». ${c.intro}`,
+      }).id),
+    }));
+    Store.updateCompany(company.id, { guia: { id: guiaId, titulo: outline.titulo, subtitulo: outline.subtitulo, apertura: outline.apertura, cierre: outline.cierre, capitulos: chapters } });
+    renderPieces();
+
+    const all = chapters.flatMap(c => c.piezaIds);
+    let failures = 0;
+    for (const [i, id] of all.entries()) {
+      const piece = Store.piece(id);
+      const step = logTo(steps, `Escribiendo ${i + 1} de ${all.length}: ${piece.tema}`, 'active');
+      try {
+        const result = await writePiece(company.ficha, piece, getEngine(), {
+          onSlide: (_, soFar) => { Store.updatePiece(id, { slides: [...soFar] }); refreshPieceCard(Store.piece(id)); },
+        });
+        Store.updatePiece(id, { ...result, status: 'draft' });
+        step.dataset.state = 'done';
+      } catch (err) {
+        failures++;
+        Store.updatePiece(id, { status: 'discarded' });
+        step.textContent += ` (${err.message})`;
+        step.dataset.state = 'error';
+      }
+      renderPieces();
+      renderCompanyList();
+    }
+    logTo(steps, failures
+      ? `Guía lista con ${failures} pieza(s) sin escribir. Revísala en la pestaña Guía y descarga el PDF.`
+      : 'Guía lista: revísala en la pestaña Guía y descarga el PDF.');
+  }, company.id, 'guide');
+}
+
+// The guide's pieces, in chapter order, for the tab and the PDF.
+function guideChapters(company) {
+  const g = company.guia;
+  if (!g) return [];
+  return g.capitulos.map(c => ({ ...c, piezas: c.piezaIds.map(id => Store.piece(id)).filter(p => p && p.status !== 'discarded') }));
+}
+
+function renderGuide(company) {
+  const g = company.guia;
+  const chapters = guideChapters(company);
+  if (!g || !chapters.some(c => c.piezas.length)) {
+    pieceList.innerHTML = '<p class="empty">Aún no hay guía. Pídela en «Pedir contenido», por ejemplo: «una guía de la bodega para el enoturismo».</p>';
+    return;
+  }
+  const writing = chapters.some(c => c.piezas.some(p => p.status === 'writing'));
+  pieceList.innerHTML = `
+<div class="guide-head">
+  <div><div class="guide-title">${esc(g.titulo)}</div>${g.subtitulo ? `<p class="hint">${esc(g.subtitulo)}</p>` : ''}</div>
+  <button id="guide-pdf-btn" class="btn-primary" ${writing ? 'disabled title="Espera a que termine de escribirse"' : ''}>Descargar guía PDF</button>
+</div>`;
+  $('guide-pdf-btn').addEventListener('click', () => downloadGuide(company));
+  chapters.forEach((c, i) => {
+    if (!c.piezas.length) return;
+    const h = document.createElement('div');
+    h.className = 'guide-chapter';
+    h.innerHTML = `<b>${i + 1}. ${esc(c.titulo)}</b>${c.intro ? `<p class="hint">${esc(c.intro)}</p>` : ''}`;
+    pieceList.appendChild(h);
+    c.piezas.forEach(p => pieceList.appendChild(pieceCard(p, company)));
+  });
+}
+
+function downloadGuide(company) {
+  const g = company.guia;
+  const guide = {
+    ...g,
+    capitulos: guideChapters(company)
+      .map(c => ({ titulo: c.titulo, intro: c.intro, piezas: c.piezas.filter(p => (p.slides || []).length).map(piece => ({ piece, enlace: '' })) }))
+      .filter(c => c.piezas.length),
   };
-  await withBusyButton($('guide-btn'), 'Creando guía…', async () => {
-    const blob = await buildGuidePDF(company, pieces, labels);
+  withBusyButton($('guide-pdf-btn'), 'Creando PDF…', async () => {
+    const blob = await buildGuidePDF(company, guide);
     saveBlob(blob, `guia-${slugify(company.ficha.nombre)}.pdf`);
   });
 }
@@ -886,19 +968,50 @@ function runPlan() {
   }, company.id, 'plan');
 }
 
+// What the user asked for in «Pedir contenido»: a guide of the winery, or 1–5 pieces.
+const GUIDE_WORDS = /\b(gu[ií]a|dossier|cat[aá]logo|libro|manual|pdf|memoria|presentaci[oó]n de la bodega)\b/i;
+const COUNT_WORDS = { una: 1, un: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5 };
+function readRequest(text, formato) {
+  if (formato === 'guia' || (formato === 'auto' && GUIDE_WORDS.test(text))) {
+    const m = text.match(/(\d+)\s*cap[ií]tulos?/i);
+    return { guia: true, capitulos: m ? Math.min(6, Math.max(3, Number(m[1]))) : 5 };
+  }
+  const m = text.match(/\b(\d+|una|un|uno|dos|tres|cuatro|cinco)\s+(carrusel|carruseles|publicaci|posts?|stories|story|historias|reels?|piezas?|v[ií]deos?)/i);
+  const n = m ? (Number(m[1]) || COUNT_WORDS[m[1].toLowerCase()] || 1) : 1;
+  return { guia: false, piezas: Math.min(5, Math.max(1, n)) };
+}
+
+// Reads the references the user pasted (links through Jina Reader, or text).
+async function loadReferences(company, refsText) {
+  return refsText ? readReferences(refsText) : '';
+}
+
+function refsStep(steps, referencias) {
+  if (referencias) logTo(steps, 'Tus referencias: las imitará adaptadas a esta empresa');
+}
+
 function runSingle() {
   const company = Store.active();
   if (!company) return;
+  const idea = $('one-idea').value.trim();
+  const formato = $('one-format').value;
+  const red = $('one-network').value;
+  const ask = readRequest(idea, formato);
+  const refsText = $('one-refs').value.trim();
+  if (ask.guia) return runGuide(company, { capitulos: ask.capitulos, enfoque: idea, refsText });
   runTask(oneBtn, async () => {
+    const referencias = await loadReferences(company, refsText);
     await planAndWrite(company, {
-      piezas: 1,
-      formato: $('one-format').value,
-      red: $('one-network').value,
+      referencias,
+      piezas: ask.piezas,
+      formato: formato === 'auto' ? undefined : formato,
+      red: red === 'auto' ? undefined : red,
       dias: 7,
-      idea: $('one-idea').value.trim(),
+      idea,
       redes: company.redes,
     });
     $('one-idea').value = '';
+    $('one-refs').value = '';
   }, company.id, 'one');
 }
 
@@ -906,6 +1019,7 @@ function runSingle() {
 async function planAndWrite(company, request) {
   const apiKey = getEngine();
   const steps = startLog(company.id);
+  refsStep(steps, request.referencias);
   if (Store.active() && Store.active().id === company.id) currentTab = 'pending';
   renderPieces();
 
