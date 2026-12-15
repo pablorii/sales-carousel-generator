@@ -34,6 +34,11 @@
           <div class="segmented small" role="radiogroup" aria-label="Motor de IA">
             <label><input type="radio" name="engine" value="gemini" checked /><span>Gemini · gratis</span></label>
             <label><input type="radio" name="engine" value="claude" /><span>Claude · de pago</span></label>
+            <label><input type="radio" name="engine" value="openai" /><span>Otro modelo</span></label>
+          </div>
+          <div id="other-fields" class="other-fields hidden">
+            <input type="text" id="other-base" autocomplete="off" spellcheck="false" placeholder="Dirección: http://127.0.0.1:31415/v1" aria-label="Dirección de la API" />
+            <input type="text" id="other-model" autocomplete="off" spellcheck="false" placeholder="Modelo: el nombre que te da el servicio" aria-label="Modelo" />
           </div>
           <input type="password" id="api-key" class="mt-s" autocomplete="off" spellcheck="false" aria-label="API key" />
           <p id="mode-note" class="hint"></p>

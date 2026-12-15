@@ -11,6 +11,9 @@
 //   GEMINI_KEY      secret: the Gemini API key
 //   LIMITS          KV namespace for the daily counters
 //   ALLOWED_ORIGIN  optional, default https://pablorii.github.io
+//   BACKUP_BASE, BACKUP_KEY, BACKUP_MODEL  optional: an OpenAI-compatible API
+//                   (Groq, OpenRouter…) that answers when Gemini is saturated,
+//                   at /openai/v1/chat/completions. Same limits.
 
 const MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
 const MAX_BODY = 300000; // bytes
@@ -36,9 +39,12 @@ export default {
     if (request.method !== 'POST') return fail(405, 'Solo POST.');
 
     const url = new URL(request.url);
+    const backup = url.pathname === '/openai/v1/chat/completions';
     const m = url.pathname.match(/^\/v1beta\/models\/([\w.-]+):(streamGenerateContent|generateContent)$/);
-    if (!m || !MODELS.includes(m[1])) return fail(404, 'Modelo no disponible en el modo demo.');
-    if (!env.GEMINI_KEY || !env.LIMITS) return fail(500, 'El modo demo no está configurado.');
+    if (backup) {
+      if (!env.BACKUP_BASE || !env.BACKUP_MODEL) return fail(503, 'El modo demo no tiene modelo de respaldo.');
+    } else if (!m || !MODELS.includes(m[1])) return fail(404, 'Modelo no disponible en el modo demo.');
+    if ((!backup && !env.GEMINI_KEY) || !env.LIMITS) return fail(500, 'El modo demo no está configurado.');
 
     const body = await request.text();
     if (body.length > MAX_BODY) return fail(413, 'Petición demasiado grande para el modo demo.');
@@ -64,11 +70,24 @@ export default {
       env.LIMITS.put(allKey, String(allCount + 1), { expirationTtl: 172800 }),
     ]);
 
-    const upstream = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m[1]}:${m[2]}${url.search}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY },
-      body,
-    });
+    let upstream;
+    if (backup) {
+      // The visitor can't choose the model or the key: both are the owner's.
+      let payload;
+      try { payload = JSON.parse(body); } catch { return fail(400, 'Petición no válida.'); }
+      payload.model = env.BACKUP_MODEL;
+      upstream = await fetch(`${env.BACKUP_BASE.replace(/\/+$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(env.BACKUP_KEY ? { authorization: `Bearer ${env.BACKUP_KEY}` } : {}) },
+        body: JSON.stringify(payload),
+      });
+    } else {
+      upstream = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m[1]}:${m[2]}${url.search}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY },
+        body,
+      });
+    }
     if (isCompany && upstream.ok) await env.LIMITS.put(coKey, String(companies + 1), { expirationTtl: 30 * 86400 });
     const headers = new Headers(cors);
     headers.set('content-type', upstream.headers.get('content-type') || 'application/json');

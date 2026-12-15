@@ -22,6 +22,16 @@ Recomendación: crea una clave de Gemini **nueva, solo para la demo**, en un pro
 
 Opcional: en **Variables** puedes añadir `COMPANIES`, `PER_IP_DAY` y `GLOBAL_DAY` para cambiar los topes sin tocar el código.
 
+## Respaldo cuando Gemini se satura (opcional)
+
+Si Gemini está saturado, la web ya prueba sola los modelos gratis de OVHcloud, que no piden clave. Si además quieres un respaldo con tu propia clave gratis (por ejemplo, Groq u OpenRouter), añade en **Variables and Secrets**:
+
+- `BACKUP_BASE`: la dirección de su API, por ejemplo `https://api.groq.com/openai/v1`
+- `BACKUP_KEY` (Secret): tu clave de ese servicio
+- `BACKUP_MODEL`: el nombre del modelo
+
+Cuenta para los mismos topes que Gemini.
+
 ## Qué ve quien lo usa
 
 Sin clave, la barra lateral pone **Modo demo** y el agente funciona. Cuando se acaba el tope, el mensaje dice que vuelva mañana o que pegue su propia clave gratis de Gemini. Si alguien pega su clave, usa la suya y no gasta de la tuya.

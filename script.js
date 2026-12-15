@@ -17,7 +17,15 @@ const ENGINES = {
     noKey: 'Necesitas una API key de Anthropic (<a href="https://console.anthropic.com" target="_blank" rel="noopener">console.anthropic.com</a>). Se paga por uso.',
     withKey: 'Claude, de pago por uso. Anthropic no entrena con lo que envías por la API. La clave se guarda solo en este navegador.',
   },
+  openai: {
+    storage: 'scg_openai_key',
+    placeholder: 'Clave (déjala vacía si no la pide)',
+    noKey: 'Cualquier modelo compatible con OpenAI: FreeLLM API en tu ordenador (http://127.0.0.1:31415/v1), Groq, OpenRouter, Ollama… Escribe su dirección y el nombre del modelo.',
+    withKey: 'Usando este modelo. Con Gemini elegido, también sirve de respaldo cuando Gemini está saturado. Todo se guarda solo en este navegador.',
+  },
 };
+const OTHER_BASE  = 'scg_openai_base';
+const OTHER_MODEL = 'scg_openai_model';
 const ENGINE_STORAGE = 'vr_engine';
 const DEMO_NOTE = 'Modo demo: sin clave puedes crear una empresa y su contenido, con un límite de uso diario. Para usarlo sin límite, pega tu propia API key gratis de <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>.';
 // Contactar (B2B prospecting) is hidden for now; its code stays in place.
@@ -83,6 +91,14 @@ const PROSPECT_GROUPS = {
     updateMode();
   }));
   apiKeyInput.value = localStorage.getItem(ENGINES[currentProvider()].storage) || '';
+  for (const [id, storage] of [['other-base', OTHER_BASE], ['other-model', OTHER_MODEL]]) {
+    $(id).value = localStorage.getItem(storage) || '';
+    $(id).addEventListener('input', () => {
+      const v = $(id).value.trim();
+      if (v) localStorage.setItem(storage, v); else localStorage.removeItem(storage);
+      updateMode();
+    });
+  }
   apiKeyInput.addEventListener('input', () => {
     const key = apiKeyInput.value.trim();
     const storage = ENGINES[currentProvider()].storage;
@@ -176,14 +192,40 @@ function getApiKey() { return apiKeyInput.value.trim(); }
 
 // Demo mode: no key of your own, Gemini through the shared, capped proxy.
 function demoMode() { return !getApiKey() && currentProvider() === 'gemini' && !!DEMO_PROXY; }
-function agentReady() { return !!getApiKey() || demoMode(); }
+function agentReady() { return currentProvider() === 'openai' ? !!otherConfig() : !!getApiKey() || demoMode(); }
 // In demo mode each visitor gets one company of their own (the example aside).
 // The proxy enforces it too; this just says so before calling it.
 function demoCompanyUsed() { return Store.companies().some(c => !c.showcase); }
 const DEMO_ONE_COMPANY = 'En el modo demo puedes crear una sola empresa. Para crear más, pega tu propia API key gratis de Gemini.';
 
 // What ai.js needs to call the chosen model.
-function getEngine() { return { provider: currentProvider(), key: getApiKey() }; }
+function getEngine() {
+  return {
+    provider: currentProvider(),
+    key: getApiKey(),
+    backups: backupConfigs(),
+    onBackup: (name) => { modeNote.innerHTML = `Gemini está saturado: está respondiendo <b>${esc(name)}</b> como respaldo.`; },
+  };
+}
+
+// The "other model" you set up (any OpenAI-compatible API, such as FreeLLM API
+// on your computer), or null.
+function otherConfig() {
+  const base = (localStorage.getItem(OTHER_BASE) || '').trim();
+  const model = (localStorage.getItem(OTHER_MODEL) || '').trim();
+  return /^https?:\/\/\S+$/.test(base) && model ? { base, model, key: localStorage.getItem(ENGINES.openai.storage) || '' } : null;
+}
+
+// Who answers when Gemini is saturated, in order: your own other model, the
+// demo proxy's backup (demo mode) and OVHcloud's free anonymous models.
+function backupConfigs() {
+  const list = [];
+  const other = otherConfig();
+  if (other) list.push(other);
+  if (demoMode()) list.push({ label: 'el modelo de respaldo', base: `${DEMO_PROXY.replace(/\/$/, '')}/openai/v1`, model: 'respaldo', key: '' });
+  list.push(OVH_BACKUP);
+  return list;
+}
 
 // Only offer the networks where the chosen format exists.
 function syncNetworkOptions() {
@@ -194,15 +236,17 @@ function syncNetworkOptions() {
 }
 
 function updateMode() {
-  const own = !!getApiKey();
+  const other = currentProvider() === 'openai';
+  $('other-fields').classList.toggle('hidden', !other);
+  const own = other ? !!otherConfig() : !!getApiKey();
   const demo = demoMode();
   const engine = ENGINES[currentProvider()];
   modeBadge.textContent = own ? 'Agente activo' : demo ? 'Modo demo' : 'Sin clave';
   modeBadge.dataset.mode = own || demo ? 'ai' : 'demo';
   apiKeyInput.placeholder = demo ? 'Opcional: tu propia API key' : engine.placeholder;
   modeNote.innerHTML = own ? engine.withKey : demo ? DEMO_NOTE : engine.noKey;
-  forgetKeyBtn.classList.toggle('hidden', !own);
-  $('key-link-btn').classList.toggle('hidden', !own);
+  forgetKeyBtn.classList.toggle('hidden', !getApiKey());
+  $('key-link-btn').classList.toggle('hidden', !getApiKey() || other);
   updateButtons();
 }
 

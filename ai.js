@@ -143,12 +143,21 @@ const GEMINI_API       = 'https://generativelanguage.googleapis.com/v1beta/model
 // Empty = no demo mode; visitors need their own key.
 const DEMO_PROXY       = '';
 const GEMINI_WRITER    = 'gemini-3.8-flash';
+const GEMINI_LIGHT     = 'gemini-3.5-flash-lite';
 // Web steps on the free tier: Google Search grounding is no longer free for
 // new users on any current model, but URL context (reading given pages) is.
 // The first model still available for this key is used.
 const GEMINI_SEARCHERS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 
-async function callGemini(model, body, apiKey) {
+// An error worth retrying elsewhere: saturation, quota or network.
+function busyError(message, status) {
+  const err = new Error(message);
+  err.busy = true;
+  err.status = status;
+  return err;
+}
+
+async function callGemini(model, body, apiKey, retried = false) {
   let response;
   try {
     const base = apiKey ? GEMINI_API : `${DEMO_PROXY.replace(/\/$/, '')}/v1beta/models`;
@@ -161,11 +170,22 @@ async function callGemini(model, body, apiKey) {
       body: JSON.stringify(body),
     });
   } catch (err) {
-    throw new Error('No se pudo conectar con la API de Gemini. Revisa tu conexión.');
+    throw busyError('No se pudo conectar con la API de Gemini. Revisa tu conexión.', 0);
   }
-  if (!response.ok) throw new Error(await describeGeminiError(response));
+  if (!response.ok) {
+    const status = response.status;
+    const message = await describeGeminiError(response);
+    // Saturated for a moment: wait and try once more.
+    if ((status === 503 || status === 500) && !retried) {
+      await new Promise(r => setTimeout(r, GEMINI_RETRY_MS));
+      return callGemini(model, body, apiKey, true);
+    }
+    if ([429, 500, 503, 504].includes(status)) throw busyError(message, status);
+    throw new Error(message);
+  }
   return response;
 }
+let GEMINI_RETRY_MS = 2500;
 
 // Reads Gemini's SSE stream: each event is a GenerateContentResponse.
 async function readGemini(response, { onText, onChunk } = {}) {
@@ -198,7 +218,14 @@ function geminiBody({ system, userText, maxTokens = 8000 }, tools) {
 }
 
 async function geminiStreamText(opts, apiKey, onText) {
-  const response = await callGemini(GEMINI_WRITER, geminiBody(opts), apiKey);
+  let response;
+  try {
+    response = await callGemini(GEMINI_WRITER, geminiBody(opts), apiKey);
+  } catch (err) {
+    // The main model is saturated: the lighter one often still answers.
+    if (!err.busy || err.status === 0) throw err;
+    response = await callGemini(GEMINI_LIGHT, geminiBody(opts), apiKey);
+  }
   return readGemini(response, { onText });
 }
 
@@ -291,17 +318,115 @@ Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y
 // Runs a request with the server-side web tools until the model finishes,
 // resuming pause_turn, and returns the final text. onStep reports each search.
 async function runWebAgent(opts, engine, onStep) {
-  return engine.provider === 'gemini'
-    ? geminiWebAgent(opts, engine.key, onStep)
-    : claudeWebAgent(opts, engine.key, onStep);
+  if (engine.provider === 'claude') return claudeWebAgent(opts, engine.key, onStep);
+  if (engine.provider === 'openai' || geminiResting(engine)) return (await callBackups(opts, engine)).text;
+  try {
+    return await geminiWebAgent(opts, engine.key, onStep);
+  } catch (err) {
+    if (!canBackUp(err, engine)) throw err;
+    return (await callBackups(opts, engine)).text;
+  }
 }
 
 // Streams a plain text answer. onText(chunk) gets the text as it arrives.
 // Resolves to { text, stopReason } with stopReason 'end', 'max_tokens' or 'refusal'.
 async function streamText(opts, engine, onText) {
-  return engine.provider === 'gemini'
-    ? geminiStreamText(opts, engine.key, onText)
-    : claudeStreamText(opts, engine.key, onText);
+  if (engine.provider === 'claude') return claudeStreamText(opts, engine.key, onText);
+  if (engine.provider === 'openai' || geminiResting(engine)) return callBackups(opts, engine, onText);
+  try {
+    return await geminiStreamText(opts, engine.key, onText);
+  } catch (err) {
+    if (!canBackUp(err, engine)) throw err;
+    return callBackups(opts, engine, onText);
+  }
+}
+
+// After Gemini says it is saturated, give it two minutes before trying again.
+let geminiBusyUntil = 0;
+function geminiResting(engine) {
+  return Date.now() < geminiBusyUntil && (engine.backups || []).length > 0;
+}
+function canBackUp(err, engine) {
+  if (!err.busy || !(engine.backups || []).length) return false;
+  geminiBusyUntil = Date.now() + 120000;
+  return true;
+}
+
+// Tries each backup model in order (and each of its models, since free
+// anonymous limits are per model) until one answers.
+async function callBackups(opts, engine, onText) {
+  let last;
+  for (const cfg of engine.backups || []) {
+    for (const model of cfg.models || [cfg.model]) {
+      try {
+        const out = await openaiStreamText(opts, { ...cfg, model }, onText);
+        engine.onBackup && engine.provider !== 'openai' && engine.onBackup(cfg.label || model);
+        return out;
+      } catch (err) {
+        last = err;
+      }
+    }
+  }
+  throw last || new Error('No hay ningún modelo de respaldo configurado.');
+}
+
+// Public backup with no key: OVHcloud AI Endpoints allows anonymous use at
+// 2 requests a minute per visitor and per model, so it rotates models.
+const OVH_BACKUP = {
+  label: 'OVHcloud (gratis)',
+  base: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1',
+  models: ['mistral@latest', 'meta-llama@latest', 'qwen@latest', 'gpt-oss@biggest'],
+  key: '',
+};
+
+// ── Any OpenAI-compatible model (FreeLLM API, Groq, OpenRouter, Ollama…) ──
+// cfg = { base: 'http://127.0.0.1:31415/v1', model, key? }. No web tools:
+// research reads the official site through the reader instead.
+async function openaiStreamText({ system, userText }, cfg, onText) {
+  const url = cfg.base.replace(/\/+$/, '') + '/chat/completions';
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(cfg.key ? { authorization: `Bearer ${cfg.key}` } : {}),
+        ...(DEMO_PROXY && cfg.base.startsWith(DEMO_PROXY) && system === RESEARCH_SYSTEM ? { 'x-demo-step': 'empresa' } : {}),
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        stream: true,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: userText }],
+      }),
+    });
+  } catch {
+    throw busyError(`No se pudo conectar con ${cfg.base}. Si es un programa de tu ordenador (como FreeLLM API), comprueba que está abierto y que acepta peticiones desde esta web (CORS).`, 0);
+  }
+  if (!res.ok) {
+    let message = '';
+    try { const j = await res.json(); message = j.error?.message || j.message || ''; } catch { /* not JSON */ }
+    const text = `El modelo ${cfg.model} respondió con un error (${res.status})${message ? ': ' + message : ''}.`;
+    throw res.status === 429 || res.status >= 500 ? busyError(text, res.status) : new Error(text);
+  }
+  let text = '';
+  let finish = null;
+  if (!(res.headers.get('content-type') || '').includes('event-stream')) {
+    const j = await res.json();
+    text = j.choices?.[0]?.message?.content || '';
+    finish = j.choices?.[0]?.finish_reason;
+    onText && onText(text);
+  } else {
+    await readSSE(res, (ev) => {
+      const c = ev.choices?.[0];
+      if (!c) return;
+      const d = c.delta?.content;
+      if (typeof d === 'string' && d) { text += d; onText && onText(d); }
+      if (c.finish_reason) finish = c.finish_reason;
+    });
+  }
+  // Reasoning models may think out loud first.
+  text = text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  return { text, stopReason: finish === 'length' ? 'max_tokens' : finish === 'content_filter' ? 'refusal' : 'end' };
 }
 
 async function claudeStreamText({ system, userText, maxTokens = 8000 }, apiKey, onText) {
@@ -373,8 +498,8 @@ async function researchCompany(fuente, engine, { onStep } = {}) {
   let text;
   let sitePhotos = [];
   let siteHome = null;
-  if (engine.provider === 'gemini') {
-    // Gemini's free tier can read pages but not search: find the official
+  if (engine.provider !== 'claude') {
+    // Gemini's free tier and other models can read pages but not search: find the official
     // site first, read it (text and photos) and hand it over.
     const urls = await guessOfficialUrls(fuente, engine);
     if (urls.length) onStep && onStep(`Web oficial: ${urls.map(shortUrl).join(', ')}`);
