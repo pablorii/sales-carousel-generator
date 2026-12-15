@@ -283,12 +283,14 @@ Tu trabajo: conocer a fondo UNA empresa concreta para escribir su contenido dura
 
 Cómo trabajar:
 - Normalmente solo te darán el nombre. Busca primero su web oficial y sus perfiles en redes (Instagram, TikTok, LinkedIn, Facebook) y asegúrate de que es la empresa correcta (si hay varias con ese nombre, quédate con la que encaje con la ciudad o el sector que te den, o con la más conocida en España).
-- Lee la web oficial: portada, «quiénes somos» o «historia», productos o carta, tienda online, visitas o reservas, y noticias. Haz como mucho 6 búsquedas.
+- Lee la web oficial a fondo: portada, «quiénes somos» o «historia», cada vino o producto con su ficha (variedades, crianza, viñedo, notas de cata, precio), viñedos y elaboración, visitas o enoturismo, tienda, premios y noticias. Completa con fuentes públicas fiables (Wikipedia, su D.O., prensa, guías) sin contradecir a su web. Haz como mucho 8 búsquedas.
 - Saca todo lo concreto: productos y servicios con su nombre y precio si lo publican, ofertas y promociones activas (packs, descuentos, menús, eventos, visitas, catas, envíos), premios o menciones, historia y personas con nombre propio, a quién vende y qué dicen de ellos. En bodegas, también DO, parajes, variedades y nombres de sus vinos.
 - Fíjate en cómo escriben en su web y en redes: palabras y expresiones que repiten, si tutean o no, si son técnicos, poéticos o de pueblo.
 - Fotos: apunta las URLs directas (.jpg, .jpeg, .png o .webp) de fotos reales de la empresa que aparezcan en su web: sus instalaciones, su producto, su gente, sus platos o sus viñas. Nada de logos, iconos, banderas ni imágenes de premios. Escribe qué se ve en cada una.
 - Identidad visual: saca los colores reales de su marca. Mira el meta theme-color, los colores del CSS, del logo, de las etiquetas o del envase; si un medio o una agencia describe su identidad, úsalo. Indica también si su letra es clásica (con serifa), moderna o artesanal.
 - Si te dan una descripción en lugar de un nombre, busca la empresa igualmente. Si no existe en internet, trabaja con lo que te den.
+- Aprovecha TODO lo que leas: una ficha corta es una ficha mal hecha si la web tenía más. Vuelca cada vino o producto, cada fecha, persona, premio y cifra que aparezca.
+- Fuente de cada dato: termina cada elemento de "productos", "ofertas" y "datos" con su procedencia entre corchetes, p. ej. «[web: /vinos/crianza]», «[Wikipedia]» o «[D.O.]».
 - No inventes nada. Lo que no encuentres, déjalo fuera o en null.
 
 Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y sin markdown:
@@ -296,20 +298,20 @@ Cuando termines, responde SOLO con un objeto JSON, sin texto antes ni después y
   "nombre": "nombre de la empresa",
   "sector": "bodega, restaurante, tienda… en una o dos palabras",
   "ubicacion": "pueblo, zona o DO, o null",
-  "resumen": "qué es y qué la hace distinta, máximo 40 palabras",
+  "resumen": "qué es y qué la hace distinta, máximo 50 palabras",
   "web": "URL de su web oficial o null",
   "redes_sociales": ["URL de cada perfil oficial encontrado"],
-  "historia": "origen y personas con nombre propio, año de fundación si lo hay, máximo 50 palabras, o null",
+  "historia": "su historia completa: fundación, personas con nombre propio, hitos con fecha, quién la lleva hoy; de 80 a 160 palabras, o null",
   "tono": "cómo suena su comunicación, máximo 20 palabras",
   "expresiones": ["palabras o frases cortas que usan de verdad, máximo 8"],
   "evitar": ["lo que no encaja con su forma de ser, máximo 5"],
   "diferencias": ["lo que solo ellos pueden decir frente a sus competidores, máximo 6"],
-  "nombres": ["nombres propios útiles: productos, vinos, platos, parajes, variedades, personas, lugares; máximo 12"],
+  "nombres": ["nombres propios útiles: productos, vinos, platos, parajes, variedades, personas, lugares; máximo 20"],
   "publicos": ["a quién habla: p. ej. restaurantes, distribuidores, enoturistas, consumidor final"],
-  "productos": ["productos, servicios o experiencias concretas con su nombre, máximo 6"],
-  "ofertas": ["ofertas, promociones, packs, menús, eventos o servicios que se pueden contratar ahora, con precio si lo publican; máximo 8"],
-  "datos": ["hechos concretos y verificados útiles para contenido: premios, cifras, fechas; máximo 8"],
-  "temas": ["8 ideas de temas recurrentes, cada una ligada a algo concreto de esta empresa"],
+  "productos": ["cada vino o producto con su nombre y lo que lo define: variedad, crianza, viñedo, rasgo de cata, formato y precio si lo publican, y su fuente; hasta 15"],
+  "ofertas": ["visitas, catas, packs, menús, eventos, club o servicios que se pueden contratar ahora, con precio y horario si lo publican, y su fuente; hasta 10"],
+  "datos": ["hechos concretos y verificados útiles para contenido: premios con año, hectáreas, producción, fechas, récords, arquitectura, personas; con su fuente; hasta 15"],
+  "temas": ["10 ideas de temas recurrentes, cada una ligada a algo concreto de esta empresa"],
   "imagenes": [{"url": "URL directa de la foto", "que": "qué se ve, máximo 10 palabras"}],
   "marca": {"colores": ["#RRGGBB principal", "#RRGGBB secundario", "#RRGGBB acento"], "letra": "clasica|moderna|artesanal"},
   "fuentes": ["URLs consultadas"]
@@ -542,6 +544,7 @@ async function researchCompany(fuente, engine, { onStep } = {}) {
   let text;
   let sitePhotos = [];
   let siteHome = null;
+  let readUrls = [];
   if (engine.provider !== 'claude') {
     // Gemini's free tier and other models can read pages but not search: find the official
     // site first, read it (text and photos) and hand it over.
@@ -550,23 +553,31 @@ async function researchCompany(fuente, engine, { onStep } = {}) {
     const site = urls.length ? await readOfficialSite(urls, onStep) : { pages: [], photos: [] };
     sitePhotos = site.photos;
     siteHome = site.home || null;
+    const [nombre, doLine] = String(fuente).split('\n');
+    const pub = await readPublicSources(nombre.replace(/https?:\/\/\S+/g, '').trim() || (site.pages[0] && site.pages[0].title) || '', (doLine || '').replace(/^Denominación de origen:\s*/i, ''), onStep);
+    readUrls = [...site.pages.map(pg => pg.url), ...pub.map(pg => pg.url)];
     if (site.pages.length) {
+      // Keep the prompt within what free models take: share ~45k characters among the pages.
+      const per = Math.max(2500, Math.floor(45000 / site.pages.length));
       userText += [
         '',
         '',
-        'No tienes buscador. Esto es lo que dice ahora su web oficial (descarta lo que no sea de esta empresa):',
-        ...site.pages.map(pg => `\n--- ${pg.url}${pg.title ? ` · ${pg.title}` : ''}\n${pg.content}`),
+        'No tienes buscador. Esto es lo que dice ahora su web oficial, página a página (descarta lo que no sea de esta empresa):',
+        ...site.pages.map(pg => `\n--- ${pg.url}${pg.title ? ` · ${pg.title}` : ''}\n${pg.content.slice(0, per)}`),
+        ...(pub.length ? ['', 'Fuentes públicas sobre la empresa o su D.O. (úsalas para completar; si contradicen a su web, manda la web):',
+          ...pub.map(pg => `\n--- ${pg.url} · ${pg.title}\n${pg.content}`)] : []),
         '',
         site.photos.length
           ? `Fotos de su web. Para "imagenes" elige de esta lista (copia la URL exacta) las 8–12 que mejor sirvan para redes: viñedo, bodega, barricas, botellas, platos, personas, paisaje. Nada de logos, iconos ni banners con texto:\n${site.photos.map((ph, i) => `${i + 1}. ${ph.url}${ph.alt ? ` (${ph.alt})` : ''}`).join('\n')}`
           : 'No he encontrado fotos en su web: deja "imagenes" vacío.',
       ].join('\n');
-      onStep && onStep('Sacando su marca, productos y ofertas');
-      ({ text } = await streamText({ system: RESEARCH_SYSTEM, userText, maxTokens: 12000 }, engine));
+      onStep && onStep('Redactando la ficha: historia, vinos, ofertas y marca');
+      ({ text } = await streamText({ system: RESEARCH_SYSTEM, userText, maxTokens: 16000 }, engine));
     } else {
       userText += urls.length
         ? `\n\nNo tienes buscador. Lee estas páginas (son las candidatas a su web oficial; descarta las que no sean de esta empresa):\n${urls.join('\n')}`
         : '\n\nNo tienes buscador ni web: trabaja con lo que sepas con seguridad de esta empresa y deja fuera lo dudoso.';
+      if (pub.length) userText += `\n\nFuentes públicas:\n${pub.map(pg => `--- ${pg.url} · ${pg.title}\n${pg.content}`).join('\n')}`;
     }
   }
   if (!text) text = await runWebAgent({ system: RESEARCH_SYSTEM, userText, maxFetch: 5, maxSearch: 6 }, engine, onStep);
@@ -586,6 +597,7 @@ async function researchCompany(fuente, engine, { onStep } = {}) {
     }
   }
   if (!ficha.web && siteHome) ficha.web = siteHome;
+  ficha.fuentes = [...new Set([...readUrls, ...ficha.fuentes])].slice(0, 20);
   return ficha;
 }
 
@@ -645,36 +657,112 @@ async function readReferences(text) {
   return parts.join('\n');
 }
 
-// Reads the home page plus up to 3 useful pages of the same site.
+// Reads the official site in depth: the home page, then its most useful pages
+// (history, wines or products, each wine's own page, visits, awards, shop,
+// news), up to MAX_SITE_PAGES. Jina Reader allows 20 pages a minute.
+const MAX_SITE_PAGES = 12;
+const PAGE_KINDS = [
+  ['historia', /historia|nosotros|quienes|quiénes|about|bodega|familia|filosof|equipo|origen/i],
+  ['vinos', /vinos|wines|productos|products|gama|coleccion|colección|carta|menu|men%C3%BA/i],
+  ['viñedo', /vi%C3%B1edo|vinedo|viñedo|vineyard|terroir|parajes|fincas?|elaboraci|proceso/i],
+  ['visitas', /enoturismo|visitas?|experiencias|catas?|reservas?|tours?|actividades/i],
+  ['premios', /premios|awards|prensa|press|noticias|news|blog|actualidad/i],
+  ['tienda', /tienda|shop|store|comprar/i],
+];
+const SKIP_PATHS = /\.(pdf|jpe?g|png|webp|zip)$|wp-login|carrito|cart|checkout|mi-cuenta|account|legal|privacidad|privacy|cookies|aviso|condiciones|terms|#/i;
+
+function sameSiteLinks(page, host) {
+  const out = [];
+  for (const l of page.links) {
+    try {
+      const u = new URL(l);
+      if (u.hostname.replace(/^www\./, '') !== host || SKIP_PATHS.test(u.pathname + u.hash)) continue;
+      u.hash = '';
+      out.push(u.href.replace(/\/$/, ''));
+    } catch {}
+  }
+  return [...new Set(out)];
+}
+
 async function readOfficialSite(urls, onStep) {
-  onStep && onStep('Leyendo su web');
+  onStep && onStep('Leyendo su web a fondo');
   const first = await readPage(urls[0]);
   const pages = first ? [first] : [];
   let host = '';
   try { host = new URL(first ? first.url : urls[0]).hostname.replace(/^www\./, ''); } catch {}
-  const more = urls.slice(1);
+  const seen = new Set([urls[0].replace(/\/$/, ''), first && first.url.replace(/\/$/, '')].filter(Boolean));
+  const queue = urls.slice(1);
   if (first) {
-    for (const l of first.links) {
-      if (more.length >= 3) break;
-      try {
-        const u = new URL(l);
-        if (u.hostname.replace(/^www\./, '') === host && PAGE_HINTS.test(u.pathname) && !more.includes(l) && l !== first.url) more.push(l);
-      } catch {}
-    }
+    const links = sameSiteLinks(first, host);
+    // One or two pages of each kind first, then whatever else looks useful.
+    for (const [, re] of PAGE_KINDS) links.filter(l => re.test(new URL(l).pathname)).slice(0, 2).forEach(l => queue.push(l));
+    links.filter(l => PAGE_HINTS.test(new URL(l).pathname)).forEach(l => queue.push(l));
   }
-  const rest = await Promise.all(more.slice(0, 3).map(readPage));
-  pages.push(...rest.filter(Boolean));
+  const take = () => {
+    const batch = [];
+    while (queue.length && batch.length < 4) {
+      const next = queue.shift().replace(/\/$/, '');
+      if (!seen.has(next)) { seen.add(next); batch.push(next); }
+    }
+    return batch;
+  };
+  // Second level: from the wines/products page, each wine's own page.
+  let rounds = 0;
+  while (pages.length < MAX_SITE_PAGES && queue.length && rounds < 4) {
+    rounds++;
+    const batch = take().slice(0, MAX_SITE_PAGES - pages.length);
+    const read = (await Promise.all(batch.map(readPage))).filter(Boolean);
+    pages.push(...read);
+    for (const pg of read) {
+      if (!PAGE_KINDS[1][1].test(new URL(pg.url).pathname)) continue;
+      const base = new URL(pg.url).pathname.replace(/\/$/, '');
+      sameSiteLinks(pg, host).filter(l => new URL(l).pathname.startsWith(base + '/')).slice(0, 6).forEach(l => queue.unshift(l));
+    }
+    if (read.length && queue.length) onStep && onStep(`${pages.length} páginas leídas`);
+  }
   // Unique photos, without WordPress size variants of the same file.
-  const seen = new Set();
+  const seenPh = new Set();
   const photos = [];
   for (const ph of pages.flatMap(p => p.photos)) {
     const key = ph.url.replace(/-\d+x\d+(?=\.\w+(\?|$))/, '').replace(/\.webp$/, '');
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seenPh.has(key)) continue;
+    seenPh.add(key);
     photos.push(ph);
   }
-  if (pages.length) onStep && onStep(`${pages.length} páginas leídas, ${photos.length} fotos encontradas`);
+  if (pages.length) onStep && onStep(`${pages.length} páginas de su web, ${photos.length} fotos`);
   return { pages, photos: photos.slice(0, 30), home: first ? first.url : null };
+}
+
+// Public sources besides the company's own site, free and without key:
+// Wikipedia (es, then en) on the company, and on its D.O. when it has one.
+async function wikiExtract(query, mustMatch, lang = 'es') {
+  try {
+    const api = `https://${lang}.wikipedia.org/w/api.php?origin=*&format=json`;
+    const search = await (await fetch(`${api}&action=query&list=search&srlimit=3&srsearch=${encodeURIComponent(query)}`)).json();
+    const hit = (search.query?.search || []).find(h => mustMatch.test(h.title));
+    if (!hit) return null;
+    const page = await (await fetch(`${api}&action=query&prop=extracts&explaintext=1&redirects=1&titles=${encodeURIComponent(hit.title)}`)).json();
+    const text = Object.values(page.query?.pages || {})[0]?.extract || '';
+    if (text.length < 300) return null;
+    return { url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(hit.title.replace(/ /g, '_'))}`, title: hit.title, content: text.replace(/\n{2,}/g, '\n').slice(0, 6000) };
+  } catch { return null; }
+}
+
+async function readPublicSources(nombre, denominacion, onStep) {
+  const words = String(nombre).replace(/\b(bodegas?|vi[ñn]edos?|s\.?l\.?|s\.?a\.?|winery|cellars?|hermanos|familia)\b/gi, ' ').split(/\s+/).filter(w => w.length > 3);
+  const out = [];
+  if (words.length) {
+    const re = new RegExp(words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'i');
+    const about = (await wikiExtract(nombre, re)) || (await wikiExtract(nombre, re, 'en'));
+    if (about) out.push(about);
+  }
+  if (denominacion) {
+    const doWord = denominacion.split(/\s+/).filter(w => w.length > 3).pop() || denominacion;
+    const dop = await wikiExtract(`Denominación de Origen ${denominacion}`, new RegExp(doWord, 'i'));
+    if (dop) out.push({ ...dop, content: dop.content.slice(0, 3000) });
+  }
+  if (out.length) onStep && onStep(`Fuentes públicas: ${out.map(o => `Wikipedia · ${o.title}`).join(', ')}`);
+  return out;
 }
 
 // Fills in missing fields so older profiles and short answers still work.
@@ -695,7 +783,7 @@ async function guessOfficialUrls(fuente, engine) {
 
 function normalizeFicha(ficha) {
   for (const key of FICHA_LISTS) {
-    ficha[key] = Array.isArray(ficha[key]) ? ficha[key].filter(Boolean).slice(0, 12).map(String) : [];
+    ficha[key] = Array.isArray(ficha[key]) ? ficha[key].filter(Boolean).slice(0, 20).map(String) : [];
   }
   ficha.historia = ficha.historia ? String(ficha.historia) : '';
   ficha.denominacion = ficha.denominacion ? String(ficha.denominacion) : '';
@@ -719,8 +807,14 @@ function validPhotoUrl(url) {
   return typeof url === 'string' && /^https:\/\/[^\s"'()<>]+$/.test(url) && !/logo|icon|favicon|flag|\.svg/i.test(url);
 }
 
+// "Protos Crianza: tempranillo, 14 meses [web: /vinos]" → without the source.
+function withoutSource(text) {
+  return String(text).replace(/\s*\[[^\]]{1,80}\]\s*$/, '').trim();
+}
+
 function describeFicha(ficha) {
-  const f = normalizeFicha(ficha);
+  const f = normalizeFicha({ ...ficha });
+  for (const key of ['productos', 'ofertas', 'datos']) f[key] = f[key].map(withoutSource);
   const block = (title, items) => items.length ? `${title}:\n${items.map(d => `- ${d}`).join('\n')}` : '';
   return [
     `Empresa: ${f.nombre}${f.sector ? `, ${f.sector}` : ''}${f.ubicacion ? ` (${f.ubicacion})` : ''}`,
@@ -731,7 +825,7 @@ function describeFicha(ficha) {
     f.expresiones.length && `Expresiones suyas (úsalas con naturalidad): ${f.expresiones.join(' · ')}`,
     f.evitar.length && `Nunca: ${f.evitar.join(' · ')}`,
     `Públicos: ${f.publicos.join(', ') || 'hostelería y distribución'}`,
-    `Productos: ${f.productos.join('; ') || '(sin detalle)'}`,
+    block('Productos (con su detalle)', f.productos) || 'Productos: (sin detalle)',
     f.nombres.length && `Nombres propios: ${f.nombres.join(', ')}`,
     block('Ofertas y servicios que se pueden contratar ahora (úsalos en las llamadas a la acción)', f.ofertas),
     block('Lo que solo ellos pueden decir', f.diferencias),

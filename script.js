@@ -319,6 +319,8 @@ function updateButtons() {
   const ai = agentReady();
   const active = Store.active();
   const kind = active ? running.get(active.id) : null;
+  const rr = $('reresearch-btn');
+  if (rr) { rr.disabled = !!kind || !ai; rr.classList.toggle('loading', kind === 'research-again'); }
   researchBtn.disabled = running.has('research') || !ai || !fuenteInput.value.trim();
   planBtn.disabled = !!kind || !ai;
   oneBtn.disabled  = !!kind || !ai;
@@ -362,6 +364,8 @@ function render() {
   $('company-notice').textContent = company.aviso || '';
   $('company-notice').classList.toggle('hidden', !company.aviso);
   fichaCard.innerHTML = fichaHTML(company);
+  const rr = $('reresearch-btn');
+  if (rr) { rr.disabled = running.has(company.id) || !agentReady(); rr.addEventListener('click', () => reresearch(company)); }
   bindBrandEditor(company);
   fichaCard.classList.add('hidden');
   $('toggle-ficha-btn').textContent = 'Ver ficha';
@@ -403,7 +407,12 @@ function renderCompanyList() {
 
 function fichaHTML(company) {
   const f = normalizeFicha(company.ficha);
-  const list = (items) => items.length ? `<ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : '—';
+  // "Protos Crianza … [web: /vinos]" → the item, with its source as a small tag.
+  const item = (i) => {
+    const m = String(i).match(/^(.*?)\s*\[([^\]]{1,80})\]\s*$/);
+    return m ? `${esc(m[1])} <span class="src-tag">${esc(m[2])}</span>` : esc(i);
+  };
+  const list = (items) => items.length ? `<ul>${items.map(i => `<li>${item(i)}</li>`).join('')}</ul>` : '—';
   const row = (label, html) => html && html !== '—' ? `<dt>${label}</dt><dd>${html}</dd>` : '';
   const sources = f.fuentes.map(url => {
     const safe = /^https?:\/\//.test(url) ? esc(url) : '#';
@@ -413,7 +422,7 @@ function fichaHTML(company) {
   const letra = f.marca.letra || 'moderna';
   const color = (i, label) => `<label>${label}<input type="color" data-brand-color="${i}" value="${esc(cols[i] || cols[0])}"></label>`;
   return `
-<div class="brief-title">Ficha de la empresa</div>
+<div class="brief-head"><div class="brief-title">Ficha de la empresa</div>${company.showcase ? '' : '<button type="button" class="btn-secondary btn-sm" id="reresearch-btn" title="Vuelve a leer su web y fuentes públicas para completar la ficha">Volver a investigar</button>'}</div>
 <dl>
   <dt>Marca</dt><dd><div class="brand-row">
     ${color(0, 'Principal')}${color(1, 'Secundario')}${color(2, 'Acento')}
@@ -786,6 +795,27 @@ async function runTask(button, task, key, kind) {
     updateButtons();
     renderCompanyList();
   }
+}
+
+// Researches an existing company again, deeper, keeping its brand, D.O. and pieces.
+function reresearch(company) {
+  const btn = $('reresearch-btn');
+  runTask(btn, async () => {
+    const steps = startLog(company.id);
+    const working = logTo(steps, `Investigando de nuevo ${company.ficha.nombre}…`, 'active');
+    const old = company.ficha;
+    const fuente = [company.fuente || old.nombre, old.web && !/https?:\/\//.test(company.fuente || '') ? old.web : ''].filter(Boolean).join(' ');
+    const ficha = await researchCompany(old.denominacion ? `${fuente}\nDenominación de origen: ${old.denominacion}` : fuente, getEngine(), {
+      onStep: (text) => { const li = logTo(steps, text); working.before(li); },
+    });
+    ficha.denominacion = old.denominacion || ficha.denominacion || '';
+    if (old.marca && old.marca.colores) ficha.marca = old.marca;
+    if (ficha.imagenes.length < (old.imagenes || []).length) ficha.imagenes = old.imagenes;
+    Store.updateCompany(company.id, { ficha });
+    working.textContent = `Ficha actualizada: ${ficha.productos.length} productos, ${ficha.datos.length} datos, ${ficha.fuentes.length} fuentes`;
+    working.dataset.state = 'done';
+    render();
+  }, company.id, 'research-again');
 }
 
 function createCompany() {
