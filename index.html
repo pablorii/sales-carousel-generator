@@ -74,6 +74,11 @@
             <label for="fuente">Nombre de la empresa</label>
             <input type="text" id="fuente" autocomplete="off" placeholder="Ej.: Bodegas Protos. Añade la ciudad si hay varias con ese nombre, o pega su web." />
           </div>
+          <div class="field">
+            <label for="do-input">Denominación de origen <span class="hint-inline">(opcional)</span></label>
+            <input type="text" id="do-input" list="do-list" autocomplete="off" placeholder="Ej.: Ribera del Duero. El contenido la nombrará y hablará en su idioma." />
+            <datalist id="do-list"><option value="Ribera del Duero"></option><option value="Rioja"></option><option value="Rueda"></option><option value="Toro"></option><option value="Cigales"></option><option value="Bierzo"></option><option value="Tierra de León"></option><option value="Arlanza"></option><option value="Arribes"></option><option value="Tierra del Vino de Zamora"></option><option value="Valles de Benavente"></option><option value="Rías Baixas"></option><option value="Ribeiro"></option><option value="Ribeira Sacra"></option><option value="Valdeorras"></option><option value="Monterrei"></option><option value="Priorat"></option><option value="Montsant"></option><option value="Penedès"></option><option value="Cava"></option><option value="Empordà"></option><option value="Costers del Segre"></option><option value="Terra Alta"></option><option value="Conca de Barberà"></option><option value="Tarragona"></option><option value="Alella"></option><option value="Pla de Bages"></option><option value="Catalunya"></option><option value="Somontano"></option><option value="Calatayud"></option><option value="Campo de Borja"></option><option value="Cariñena"></option><option value="Navarra"></option><option value="Getariako Txakolina"></option><option value="Bizkaiko Txakolina"></option><option value="Arabako Txakolina"></option><option value="La Mancha"></option><option value="Valdepeñas"></option><option value="Manchuela"></option><option value="Méntrida"></option><option value="Uclés"></option><option value="Almansa"></option><option value="Ribera del Júcar"></option><option value="Vinos de Madrid"></option><option value="Jumilla"></option><option value="Yecla"></option><option value="Bullas"></option><option value="Alicante"></option><option value="Valencia"></option><option value="Utiel-Requena"></option><option value="Jerez-Xérès-Sherry"></option><option value="Manzanilla-Sanlúcar de Barrameda"></option><option value="Montilla-Moriles"></option><option value="Málaga"></option><option value="Sierras de Málaga"></option><option value="Condado de Huelva"></option><option value="Ribera del Guadiana"></option><option value="Binissalem"></option><option value="Pla i Llevant"></option><option value="Lanzarote"></option><option value="Tacoronte-Acentejo"></option><option value="Valle de la Orotava"></option><option value="La Palma"></option></datalist>
+          </div>
           <button id="research-btn" class="btn-primary narrow" disabled>Investigar y crear ficha</button>
         </div>
 
@@ -86,6 +91,7 @@
               <p id="company-notice" class="company-notice hidden"></p>
             </div>
             <div class="company-actions">
+              <button id="guide-btn" class="btn-secondary btn-sm" title="Un PDF con su ficha, su marca, el calendario y todas sus piezas">Guía PDF</button>
               <button id="toggle-ficha-btn" class="btn-secondary btn-sm">Ver ficha</button>
               <button id="delete-company-btn" class="btn-secondary btn-sm danger">Eliminar</button>
             </div>

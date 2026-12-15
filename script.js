@@ -39,7 +39,10 @@ const STATUS_GROUPS   = {
   discarded: ['discarded'],
 };
 
-let busy = false;           // one agent task at a time
+// Each company runs its own agent task, so several can work at once; calls
+// to rate-limited free models share one queue (callBackups in ai.js).
+const running = new Map();   // company id, or 'research' → 'plan' | 'one' | 'pros' | 'research'
+const companyLogs = new Map(); // company id → its own list of agent steps
 let currentModule = 'atraer';
 let currentTab = 'pending';
 let currentPTab = 'pending';
@@ -128,6 +131,7 @@ const PROSPECT_GROUPS = {
     $('toggle-ficha-btn').textContent = fichaCard.classList.contains('hidden') ? 'Ver ficha' : 'Ocultar ficha';
   });
   $('delete-company-btn').addEventListener('click', deleteCompany);
+  $('guide-btn').addEventListener('click', downloadGuide);
   planBtn.addEventListener('click', runPlan);
   oneBtn.addEventListener('click', runSingle);
   $('one-format').addEventListener('change', syncNetworkOptions);
@@ -312,17 +316,33 @@ function updateMode() {
 
 function updateButtons() {
   const ai = agentReady();
-  researchBtn.disabled = busy || !ai || !fuenteInput.value.trim();
-  planBtn.disabled = busy || !ai;
-  oneBtn.disabled  = busy || !ai;
-  prosBtn.disabled = busy || !ai;
-  [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.title = ai ? '' : 'Añade tu API key (Gemini es gratis) para usar el agente');
+  const active = Store.active();
+  const kind = active ? running.get(active.id) : null;
+  researchBtn.disabled = running.has('research') || !ai || !fuenteInput.value.trim();
+  planBtn.disabled = !!kind || !ai;
+  oneBtn.disabled  = !!kind || !ai;
+  prosBtn.disabled = !!kind || !ai;
+  researchBtn.classList.toggle('loading', running.has('research'));
+  planBtn.classList.toggle('loading', kind === 'plan');
+  oneBtn.classList.toggle('loading', kind === 'one');
+  prosBtn.classList.toggle('loading', kind === 'pros');
+  [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.title = !ai ? 'Añade tu API key (Gemini es gratis) para usar el agente' : kind ? 'El agente está trabajando en esta empresa. Mientras, puedes pasar a otra.' : '');
 }
 
-function setBusy(on) {
-  busy = on;
-  [researchBtn, planBtn, oneBtn, prosBtn].forEach(b => b.classList.toggle('loading', on && b.dataset.running === '1'));
-  updateButtons();
+// A fresh step list for a company's new task, shown if it is on screen.
+function startLog(companyId) {
+  const list = document.createElement('ol');
+  list.className = 'agent-steps';
+  companyLogs.set(companyId, list);
+  showCompanyLog();
+  return list;
+}
+
+function showCompanyLog() {
+  const active = Store.active();
+  const list = active && companyLogs.get(active.id);
+  agentSection.replaceChildren(...(list ? [list] : []));
+  agentSection.classList.toggle('hidden', !list);
 }
 
 // ── Render ─────────────────────────────────────────────────────────────────
@@ -337,7 +357,7 @@ function render() {
   if (showNew) return;
 
   $('company-name').textContent = company.ficha.nombre;
-  $('company-summary').textContent = [company.ficha.ubicacion, company.ficha.resumen].filter(Boolean).join(' · ');
+  $('company-summary').textContent = [company.ficha.denominacion && `D.O. ${company.ficha.denominacion}`, company.ficha.ubicacion, company.ficha.resumen].filter(Boolean).join(' · ');
   $('company-notice').textContent = company.aviso || '';
   $('company-notice').classList.toggle('hidden', !company.aviso);
   fichaCard.innerHTML = fichaHTML(company);
@@ -349,6 +369,8 @@ function render() {
   $('net-linkedin').checked  = company.redes.includes('linkedin');
   $('pros-zone').value = '';
   $('pros-zone').placeholder = `Zona: ${company.ficha.ubicacion || 'Madrid centro, Valladolid…'}`;
+  showCompanyLog();
+  updateButtons();
   renderModule();
 }
 
@@ -370,7 +392,8 @@ function renderCompanyList() {
     const li = document.createElement('li');
     const btn = document.createElement('button');
     btn.className = 'company-item' + (active && c.id === active.id && !showNewCompany ? ' active' : '');
-    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.showcase ? ' <em class="demo-tag">ejemplo</em>' : ''}</span>${pending ? `<span class="count">${pending}</span>` : ''}`;
+    const working = running.has(c.id) ? '<span class="working" title="El agente está trabajando en esta empresa"></span>' : '';
+    btn.innerHTML = `<span>${esc(c.ficha.nombre)}${c.showcase ? ' <em class="demo-tag">ejemplo</em>' : ''}</span>${working}${pending ? `<span class="count">${pending}</span>` : ''}`;
     btn.addEventListener('click', () => { showNewCompany = false; Store.setActive(c.id); hideError(); render(); });
     li.appendChild(btn);
     companyList.appendChild(li);
@@ -741,19 +764,23 @@ function logTo(list, text, state = 'done') {
   return li;
 }
 
-async function runTask(button, task) {
-  if (busy) return;
+async function runTask(button, task, key, kind) {
+  if (running.has(key)) return;
   hideError();
-  button.dataset.running = '1';
-  setBusy(true);
+  running.set(key, kind);
+  updateButtons();
+  renderCompanyList();
   try {
     await task();
   } catch (err) {
     console.error(err);
-    showError(err.message || 'Algo ha fallado.');
+    const company = Store.company(key);
+    const active = Store.active();
+    showError((company && (!active || active.id !== key) ? `${company.ficha.nombre}: ` : '') + (err.message || 'Algo ha fallado.'));
   } finally {
-    button.dataset.running = '';
-    setBusy(false);
+    running.delete(key);
+    updateButtons();
+    renderCompanyList();
   }
 }
 
@@ -770,7 +797,8 @@ function createCompany() {
     logTo(researchSteps, /^https?:\/\//.test(fuente) ? 'Empiezo por la web que me has dado' : `Busco la web y las redes de ${fuente}`);
     const working = logTo(researchSteps, 'Investigando…', 'active');
     try {
-      const ficha = await researchCompany(fuente, apiKey, {
+      const denominacion = $('do-input').value.trim();
+      const ficha = await researchCompany(denominacion ? `${fuente}\nDenominación de origen: ${denominacion}` : fuente, apiKey, {
         onStep: (text) => {
           const li = document.createElement('li');
           li.textContent = text;
@@ -780,16 +808,48 @@ function createCompany() {
       });
       working.textContent = `Ficha de ${ficha.nombre} lista`;
       working.dataset.state = 'done';
-      Store.addCompany({ fuente, ficha });
-      currentModule = 'atraer';
+      // Open the new company only if the user is still waiting on this screen.
+      const stay = Store.active() && !showNewCompany;
+      const before = Store.active();
+      if (denominacion) ficha.denominacion = denominacion;
+      $('do-input').value = '';
+      const created = Store.addCompany({ fuente, ficha });
+      if (stay && before) Store.setActive(before.id);
+      else { currentModule = 'atraer'; showNewCompany = false; }
       fuenteInput.value = '';
-      showNewCompany = false;
       render();
+      if (stay) showError(`Ficha de ${created.ficha.nombre} lista: la tienes en la lista de empresas.`);
     } catch (err) {
       working.textContent = 'No se pudo completar la investigación';
       working.dataset.state = 'error';
       throw err;
     }
+  }, 'research', 'research');
+}
+
+// A PDF guide with everything done for the active company.
+async function downloadGuide() {
+  const company = Store.active();
+  if (!company) return;
+  const pieces = Store.pieces(company.id)
+    .filter(p => ['draft', 'approved', 'published'].includes(p.status) && (p.slides || []).length)
+    .sort(bySchedule);
+  const statusLabel = { draft: 'Pendiente de aprobar', approved: 'Aprobada', published: 'Publicada' };
+  const plural = { carousel: 'carruseles', post: 'publicaciones', story: 'stories', reel: 'reels' };
+  const labels = {
+    when: (p) => p.fecha ? `${formatDay(p.fecha, true)}${p.hora ? ' · ' + p.hora : ''}` : 'Sin fecha',
+    format: (p) => `${FORMAT_LABEL[p.formato]} en ${NET_LABEL[p.red]}`,
+    status: (p) => statusLabel[p.status] || '',
+    count: (list) => {
+      if (!list.length) return 'Sin piezas todavía';
+      const c = {};
+      list.forEach(p => { c[p.formato] = (c[p.formato] || 0) + 1; });
+      return `${list.length} piezas: ` + Object.entries(c).map(([k, n]) => `${n} ${n > 1 ? plural[k] : FORMAT_LABEL[k].toLowerCase()}`).join(', ');
+    },
+  };
+  await withBusyButton($('guide-btn'), 'Creando guía…', async () => {
+    const blob = await buildGuidePDF(company, pieces, labels);
+    saveBlob(blob, `guia-${slugify(company.ficha.nombre)}.pdf`);
   });
 }
 
@@ -823,7 +883,7 @@ function runPlan() {
       campana: $('plan-goal').value.trim(),
       redes,
     });
-  });
+  }, company.id, 'plan');
 }
 
 function runSingle() {
@@ -839,18 +899,17 @@ function runSingle() {
       redes: company.redes,
     });
     $('one-idea').value = '';
-  });
+  }, company.id, 'one');
 }
 
 // Plans pieces for one company and writes each into its queue.
 async function planAndWrite(company, request) {
   const apiKey = getEngine();
-  agentSteps.innerHTML = '';
-  agentSection.classList.remove('hidden');
-  currentTab = 'pending';
+  const steps = startLog(company.id);
+  if (Store.active() && Store.active().id === company.id) currentTab = 'pending';
   renderPieces();
 
-  const planning = logTo(agentSteps, `Planificando para ${company.ficha.nombre}${request.campana ? ` con el objetivo «${request.campana}»` : ''}…`, 'active');
+  const planning = logTo(steps, `Planificando para ${company.ficha.nombre}${request.campana ? ` con el objetivo «${request.campana}»` : ''}…`, 'active');
   const plan = await planContent(company.ficha, request, Store.recentTopics(company.id), apiKey);
   planning.textContent = plan.length === 1
     ? `Plan: ${FORMAT_LABEL[plan[0].formato].toLowerCase()} para ${NET_LABEL[plan[0].red]}`
@@ -864,7 +923,7 @@ async function planAndWrite(company, request) {
 
   let failures = 0;
   for (const [i, piece] of queued.entries()) {
-    const step = logTo(agentSteps, `Escribiendo ${i + 1} de ${queued.length}: ${piece.tema}`, 'active');
+    const step = logTo(steps, `Escribiendo ${i + 1} de ${queued.length}: ${piece.tema}`, 'active');
     try {
       const result = await writePiece(company.ficha, piece, apiKey, {
         onSlide: (_, soFar) => {
@@ -885,7 +944,7 @@ async function planAndWrite(company, request) {
     renderCompanyList();
   }
 
-  logTo(agentSteps, failures
+  logTo(steps, failures
     ? `Terminado con ${failures} pieza(s) sin escribir. El resto está en Pendientes.`
     : 'Todo listo en Pendientes para que lo revises');
 }
@@ -893,7 +952,8 @@ async function planAndWrite(company, request) {
 function summarizePlan(plan) {
   const counts = {};
   plan.forEach(p => { counts[p.formato] = (counts[p.formato] || 0) + 1; });
-  return Object.entries(counts).map(([f, n]) => `${n} ${FORMAT_LABEL[f].toLowerCase()}${n > 1 ? (f === 'post' ? 'es' : 's') : ''}`).join(', ');
+  const plural = { carousel: 'carruseles', post: 'publicaciones', story: 'stories', reel: 'reels' };
+  return Object.entries(counts).map(([f, n]) => `${n} ${n > 1 ? plural[f] : FORMAT_LABEL[f].toLowerCase()}`).join(', ');
 }
 
 function revisePiece(pieceId, instrucciones) {
@@ -903,9 +963,8 @@ function revisePiece(pieceId, instrucciones) {
   if (!agentReady()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
 
   runTask(oneBtn, async () => {
-    agentSteps.innerHTML = '';
-    agentSection.classList.remove('hidden');
-    const step = logTo(agentSteps, `Aplicando cambios a «${piece.tema}»`, 'active');
+    const steps = startLog(company.id);
+    const step = logTo(steps, `Aplicando cambios a «${piece.tema}»`, 'active');
     const anterior = pieceToText(piece);
     const backup = { slides: piece.slides, caption: piece.caption };
     Store.updatePiece(piece.id, { status: 'writing', slides: [], caption: '' });
@@ -928,7 +987,7 @@ function revisePiece(pieceId, instrucciones) {
     } finally {
       renderPieces();
     }
-  });
+  }, company.id, 'one');
 }
 
 // ── Contactar: prospects and first emails ──────────────────────────────────
@@ -1052,19 +1111,18 @@ function runProspects() {
   if (!company) return;
   runTask(prosBtn, async () => {
     const apiKey = getEngine();
-    agentSteps.innerHTML = '';
-    agentSection.classList.remove('hidden');
+    const steps = startLog(company.id);
     currentPTab = 'pending';
 
     const zona = $('pros-zone').value.trim() || company.ficha.ubicacion || '';
-    const searching = logTo(agentSteps, `Buscando clientes para ${company.ficha.nombre}${zona ? ` en ${zona}` : ''}…`, 'active');
+    const searching = logTo(steps, `Buscando clientes para ${company.ficha.nombre}${zona ? ` en ${zona}` : ''}…`, 'active');
     const found = await findProspects(company.ficha, {
       zona,
       tipo: $('pros-type').value,
       cantidad: Number($('pros-count').value),
       excluir: Store.prospects(company.id).map(p => p.nombre),
     }, apiKey, {
-      onStep: (text) => { const li = logTo(agentSteps, text); searching.before(li); },
+      onStep: (text) => { const li = logTo(steps, text); searching.before(li); },
     });
     searching.textContent = found.length ? `${found.length} clientes encontrados` : 'No he encontrado clientes nuevos en esa zona';
     searching.dataset.state = 'done';
@@ -1076,7 +1134,7 @@ function runProspects() {
 
     const content = approvedContent(company.id);
     for (const [i, prospect] of queued.entries()) {
-      const step = logTo(agentSteps, `Redactando ${i + 1} de ${queued.length}: ${prospect.nombre}`, 'active');
+      const step = logTo(steps, `Redactando ${i + 1} de ${queued.length}: ${prospect.nombre}`, 'active');
       try {
         const email = await writeOutreach(company.ficha, prospect, content, apiKey);
         Store.updateProspect(prospect.id, { ...email, status: 'draft' });
@@ -1090,8 +1148,8 @@ function runProspects() {
       renderCompanyList();
     }
     renderProspects();
-    logTo(agentSteps, 'Emails listos en Pendientes para que los revises');
-  });
+    logTo(steps, 'Emails listos en Pendientes para que los revises');
+  }, company.id, 'pros');
 }
 
 function reviseOutreach(id, instrucciones) {
@@ -1100,9 +1158,8 @@ function reviseOutreach(id, instrucciones) {
   if (!p || !company) return;
   if (!agentReady()) return showError('Añade tu API key para que el agente pueda hacer cambios.');
   runTask(prosBtn, async () => {
-    agentSteps.innerHTML = '';
-    agentSection.classList.remove('hidden');
-    const step = logTo(agentSteps, `Reescribiendo el email a ${p.nombre}`, 'active');
+    const steps = startLog(company.id);
+    const step = logTo(steps, `Reescribiendo el email a ${p.nombre}`, 'active');
     const backup = { asunto: p.asunto, cuerpo: p.cuerpo, status: p.status };
     Store.updateProspect(id, { status: 'writing' });
     refreshProspectCard(Store.prospect(id));
@@ -1119,7 +1176,7 @@ function reviseOutreach(id, instrucciones) {
     } finally {
       renderProspects();
     }
-  });
+  }, company.id, 'pros');
 }
 
 function exportProspectsCSV() {

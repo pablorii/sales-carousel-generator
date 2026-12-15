@@ -680,6 +680,7 @@ function normalizeFicha(ficha) {
     ficha[key] = Array.isArray(ficha[key]) ? ficha[key].filter(Boolean).slice(0, 12).map(String) : [];
   }
   ficha.historia = ficha.historia ? String(ficha.historia) : '';
+  ficha.denominacion = ficha.denominacion ? String(ficha.denominacion) : '';
   ficha.imagenes = (Array.isArray(ficha.imagenes) ? ficha.imagenes : [])
     .filter(i => i && validPhotoUrl(i.url))
     .map(i => ({ url: i.url, que: String(i.que || '') }))
@@ -705,6 +706,7 @@ function describeFicha(ficha) {
   const block = (title, items) => items.length ? `${title}:\n${items.map(d => `- ${d}`).join('\n')}` : '';
   return [
     `Empresa: ${f.nombre}${f.sector ? `, ${f.sector}` : ''}${f.ubicacion ? ` (${f.ubicacion})` : ''}`,
+    f.denominacion && `Denominación de origen: ${f.denominacion}. Todo el contenido es para esta D.O.: nómbrala por su nombre oficial cuando encaje, usa sus zonas, variedades y vocabulario, y no la confundas con otras.`,
     `Resumen: ${f.resumen || ''}`,
     f.historia && `Historia: ${f.historia}`,
     `Tono: ${f.tono || 'cercano y experto'}`,
