@@ -553,8 +553,9 @@ async function researchCompany(fuente, engine, { onStep } = {}) {
   if (engine.provider !== 'claude') {
     // Gemini's free tier and other models can read pages but not search: find the official
     // site first, read it (text and photos) and hand it over.
-    const urls = await guessOfficialUrls(fuente, engine);
-    if (urls.length) onStep && onStep(`Web oficial: ${urls.map(shortUrl).join(', ')}`);
+    onStep && onStep('Buscando su web oficial');
+    const urls = await findOfficialSite(fuente, onStep) || await guessOfficialUrls(fuente, engine);
+    if (!urls.length) onStep && onStep('No encuentro su web: trabajo con fuentes públicas');
     const site = urls.length ? await readOfficialSite(urls, onStep) : { pages: [], photos: [] };
     sitePhotos = site.photos;
     siteHome = site.home || null;
@@ -563,14 +564,15 @@ async function researchCompany(fuente, engine, { onStep } = {}) {
     readUrls = [...site.pages.map(pg => pg.url), ...pub.map(pg => pg.url)];
     if (site.pages.length) {
       // Keep the prompt within what free models take: share ~45k characters among the pages.
-      const per = Math.max(2500, Math.floor(45000 / site.pages.length));
+      const budget = engine.provider === 'gemini' ? 45000 : 18000; // other models have smaller limits
+      const per = Math.max(1500, Math.floor(budget / site.pages.length));
       userText += [
         '',
         '',
         'No tienes buscador. Esto es lo que dice ahora su web oficial, página a página (descarta lo que no sea de esta empresa):',
         ...site.pages.map(pg => `\n--- ${pg.url}${pg.title ? ` · ${pg.title}` : ''}\n${pg.content.slice(0, per)}`),
         ...(pub.length ? ['', 'Fuentes públicas sobre la empresa o su D.O. (úsalas para completar; si contradicen a su web, manda la web):',
-          ...pub.map(pg => `\n--- ${pg.url} · ${pg.title}\n${pg.content}`)] : []),
+          ...pub.map(pg => `\n--- ${pg.url} · ${pg.title}\n${pg.content.slice(0, engine.provider === 'gemini' ? 6000 : 2500)}`)] : []),
         '',
         site.photos.length
           ? `Fotos de su web. Para "imagenes" elige de esta lista (copia la URL exacta) las 8–12 que mejor sirvan para redes: viñedo, bodega, barricas, botellas, platos, personas, paisaje. Nada de logos, iconos ni banners con texto:\n${site.photos.map((ph, i) => `${i + 1}. ${ph.url}${ph.alt ? ` (${ph.alt})` : ''}`).join('\n')}`
@@ -617,7 +619,7 @@ const PAGE_HINTS = /historia|nosotros|quienes|quiénes|about|bodega|vinos|wines|
 
 async function readPage(url) {
   try {
-    const res = await fetch(READER + url, { headers: { Accept: 'application/json' } });
+    const res = await fetch(READER + url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(25000) });
     if (!res.ok) return null;
     const json = await res.json();
     const d = json.data || json;
@@ -665,7 +667,7 @@ async function readReferences(text) {
 // Reads the official site in depth: the home page, then its most useful pages
 // (history, wines or products, each wine's own page, visits, awards, shop,
 // news), up to MAX_SITE_PAGES. Jina Reader allows 20 pages a minute.
-const MAX_SITE_PAGES = 12;
+const MAX_SITE_PAGES = 10;
 const PAGE_KINDS = [
   ['historia', /historia|nosotros|quienes|quiénes|about|bodega|familia|filosof|equipo|origen/i],
   ['vinos', /vinos|wines|productos|products|gama|coleccion|colección|carta|menu|men%C3%BA/i],
@@ -692,6 +694,7 @@ function sameSiteLinks(page, host) {
 async function readOfficialSite(urls, onStep) {
   onStep && onStep('Leyendo su web a fondo');
   const first = await readPage(urls[0]);
+  if (first) onStep && onStep(`Leída: ${shortUrl(first.url)}`);
   const pages = first ? [first] : [];
   let host = '';
   try { host = new URL(first ? first.url : urls[0]).hostname.replace(/^www\./, ''); } catch {}
@@ -716,14 +719,17 @@ async function readOfficialSite(urls, onStep) {
   while (pages.length < MAX_SITE_PAGES && queue.length && rounds < 4) {
     rounds++;
     const batch = take().slice(0, MAX_SITE_PAGES - pages.length);
-    const read = (await Promise.all(batch.map(readPage))).filter(Boolean);
+    const read = (await Promise.all(batch.map(async u => {
+      const pg = await readPage(u);
+      if (pg) onStep && onStep(`Leída: ${shortUrl(pg.url)}`);
+      return pg;
+    }))).filter(Boolean);
     pages.push(...read);
     for (const pg of read) {
       if (!PAGE_KINDS[1][1].test(new URL(pg.url).pathname)) continue;
       const base = new URL(pg.url).pathname.replace(/\/$/, '');
       sameSiteLinks(pg, host).filter(l => new URL(l).pathname.startsWith(base + '/')).slice(0, 6).forEach(l => queue.unshift(l));
     }
-    if (read.length && queue.length) onStep && onStep(`${pages.length} páginas leídas`);
   }
   // Unique photos, without WordPress size variants of the same file.
   const seenPh = new Set();
@@ -768,6 +774,46 @@ async function readPublicSources(nombre, denominacion, onStep) {
   }
   if (out.length) onStep && onStep(`Fuentes públicas: ${out.map(o => `Wikipedia · ${o.title}`).join(', ')}`);
   return out;
+}
+
+// Finds the official site without spending an AI call: Wikidata's "official
+// website" (free, CORS), then the obvious domains (nombre.com / .es), checked
+// through the reader. Returns [url] or null.
+function nameWords(nombre) {
+  return String(nombre).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/\b(bodegas?|vi[nñ]edos?|s\.?l\.?|s\.?a\.?|winery|cellars?|de|del|la|las|los|el|y)\b/g, ' ')
+    .split(/[^a-z0-9]+/).filter(w => w.length > 2);
+}
+
+async function findOfficialSite(fuente, onStep) {
+  const given = String(fuente).match(/https?:\/\/[^\s]+/g) || [];
+  if (given.length) return given.slice(0, 3);
+  const nombre = String(fuente).split('\n')[0].trim();
+  const words = nameWords(nombre);
+  if (!words.length) return null;
+  const matches = (text) => words.filter(w => String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes(w)).length >= Math.min(2, words.length);
+  // 1. Wikidata
+  try {
+    const api = 'https://www.wikidata.org/w/api.php?origin=*&format=json';
+    const found = await (await fetch(`${api}&action=wbsearchentities&language=es&limit=5&search=${encodeURIComponent(nombre)}`, { signal: AbortSignal.timeout(8000) })).json();
+    const ids = (found.search || []).filter(e => matches(e.label || '')).map(e => e.id).slice(0, 3);
+    if (ids.length) {
+      const ents = await (await fetch(`${api}&action=wbgetentities&props=claims&ids=${ids.join('|')}`, { signal: AbortSignal.timeout(8000) })).json();
+      for (const id of ids) {
+        const url = ents.entities?.[id]?.claims?.P856?.[0]?.mainsnak?.datavalue?.value;
+        if (/^https?:\/\//.test(url || '')) { onStep && onStep(`Web oficial (Wikidata): ${shortUrl(url)}`); return [url]; }
+      }
+    }
+  } catch {}
+  // 2. Obvious domains
+  const full = String(nombre).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const bare = full.replace(/^(bodegas?|vinedos?)/, '');
+  const slugs = [...new Set([full, bare, words.join('')])].filter(x => x.length > 3).slice(0, 2);
+  const candidates = slugs.flatMap(x => [`https://www.${x}.com/`, `https://www.${x}.es/`]).slice(0, 4);
+  const pages = await Promise.all(candidates.map(u => readPage(u)));
+  const hit = pages.find(pg => pg && matches(`${pg.title} ${pg.content.slice(0, 3000)}`));
+  if (hit) { onStep && onStep(`Web oficial: ${shortUrl(hit.url)}`); return [hit.url]; }
+  return null;
 }
 
 // Fills in missing fields so older profiles and short answers still work.
