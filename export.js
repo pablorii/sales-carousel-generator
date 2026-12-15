@@ -549,3 +549,208 @@ function saveBlob(blob, filename) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+
+// ── Company guide (A4 PDF): profile, calendar and every piece ─────────────
+// Pages are drawn on canvas and written with buildPDF, like the carousels.
+const GUIDE_W = 1240;   // A4 at 150 dpi
+const GUIDE_H = 1754;
+const GUIDE_M = 110;    // margin
+
+function stripHtml(html) {
+  return decodeEntities(String(html || '').replace(/<[^>]+>/g, ''));
+}
+
+// Lays text out over as many pages as it needs.
+class GuideWriter {
+  constructor(pal, name) {
+    this.pal = pal;
+    this.name = name;
+    this.pages = [];
+    this.newPage();
+  }
+  newPage() {
+    const c = document.createElement('canvas');
+    c.width = GUIDE_W;
+    c.height = GUIDE_H;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, GUIDE_W, GUIDE_H);
+    ctx.fillStyle = this.pal.themes.hook.bg1;
+    ctx.fillRect(0, 0, GUIDE_W, 14);
+    ctx.font = `500 20px ${FONT_STACK}`;
+    ctx.fillStyle = '#8a8a8a';
+    ctx.textBaseline = 'alphabetic';
+    if (this.pages.length) ctx.fillText(`${this.name} · Guía de contenido`, GUIDE_M, GUIDE_H - 60);
+    ctx.textAlign = 'right';
+    ctx.fillText(String(this.pages.length + 1), GUIDE_W - GUIDE_M, GUIDE_H - 60);
+    ctx.textAlign = 'left';
+    this.pages.push(c);
+    this.ctx = ctx;
+    this.y = GUIDE_M;
+  }
+  room(h) {
+    if (this.y + h > GUIDE_H - 120) this.newPage();
+  }
+  lines(text, font, maxW) {
+    this.ctx.font = font;
+    const out = [];
+    for (const para of String(text).split('\n')) {
+      let line = '';
+      for (const word of para.split(/\s+/).filter(Boolean)) {
+        const test = line ? `${line} ${word}` : word;
+        if (this.ctx.measureText(test).width > maxW && line) { out.push(line); line = word; }
+        else line = test;
+      }
+      out.push(line);
+    }
+    return out;
+  }
+  text(text, { size = 24, weight = 400, color = '#222222', font = FONT_STACK, gap = 14, indent = 0, lineH = 1.45 } = {}) {
+    if (!text) return;
+    const f = `${weight} ${size}px ${font}`;
+    const lh = Math.round(size * lineH);
+    for (const line of this.lines(text, f, GUIDE_W - 2 * GUIDE_M - indent)) {
+      this.room(lh);
+      this.ctx.font = f;
+      this.ctx.fillStyle = color;
+      this.ctx.fillText(line, GUIDE_M + indent, this.y + size);
+      this.y += lh;
+    }
+    this.y += gap;
+  }
+  heading(text, size = 46) {
+    this.room(size * 3);
+    this.y += 16;
+    this.text(text, { size, weight: 800, color: this.pal.themes.hook.bg1 === '#ffffff' ? '#222' : readableOn(this.pal.themes.hook.bg1, '#ffffff', 3), font: this.pal.font, gap: 10, lineH: 1.2 });
+    this.ctx.fillStyle = this.pal.themes.cta.btn;
+    this.ctx.fillRect(GUIDE_M, this.y, 90, 6);
+    this.y += 34;
+  }
+  label(text) {
+    this.room(80);
+    this.text(text.toUpperCase(), { size: 19, weight: 700, color: '#8a8a8a', gap: 4 });
+  }
+  list(items) {
+    for (const item of items) {
+      this.room(36);
+      this.ctx.fillStyle = this.pal.themes.cta.btn;
+      this.ctx.beginPath();
+      this.ctx.arc(GUIDE_M + 8, this.y + 16, 5, 0, Math.PI * 2);
+      this.ctx.fill();
+      this.text(item, { size: 24, indent: 30, gap: 6 });
+    }
+    this.y += 10;
+  }
+  image(canvas, x, y, w) {
+    const h = Math.round(canvas.height * (w / canvas.width));
+    this.ctx.drawImage(canvas, x, y, w, h);
+    this.ctx.strokeStyle = '#e4e4e4';
+    this.ctx.lineWidth = 2;
+    this.ctx.strokeRect(x, y, w, h);
+    return h;
+  }
+}
+
+async function buildGuidePDF(company, pieces, labels) {
+  const f = company.ficha;
+  const pal = brandPalette(f);
+  if (document.fonts) {
+    try { await Promise.all([document.fonts.load(`800 60px ${pal.font}`), document.fonts.load(`400 24px ${FONT_STACK}`)]); } catch {}
+  }
+  const logo = await loadLogo(pal.logo);
+  const g = new GuideWriter(pal, f.nombre);
+  const ctx = g.ctx;
+
+  // Cover in the brand's colours.
+  const cover = pal.themes.hook;
+  const grad = ctx.createLinearGradient(0, 0, 0, GUIDE_H);
+  grad.addColorStop(0, cover.bg1);
+  grad.addColorStop(1, cover.bg2);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, GUIDE_W, GUIDE_H);
+  if (logo) ctx.drawImage(logo, GUIDE_M, GUIDE_M + 40, 110, 110);
+  g.y = 560;
+  g.text('GUÍA DE CONTENIDO', { size: 26, weight: 700, color: cover.accent, gap: 20 });
+  g.text(f.nombre, { size: 92, weight: 800, color: cover.ink, font: pal.font, lineH: 1.1, gap: 30 });
+  g.text([f.denominacion && `D.O. ${f.denominacion}`, f.sector, f.ubicacion].filter(Boolean).join(' · '), { size: 32, color: cover.muted, gap: 50 });
+  const counts = labels.count(pieces);
+  g.text(counts, { size: 28, color: cover.ink, gap: 12 });
+  g.text(`Preparada el ${new Date().toLocaleDateString('es-ES', { day: 'numeric', month: 'long', year: 'numeric' })} con VineReach Studio`, { size: 22, color: cover.faint });
+
+  // Who they are and how they speak.
+  g.newPage();
+  g.heading('Quién es y cómo habla');
+  if (f.resumen) g.text(f.resumen, { size: 28, gap: 22 });
+  if (f.historia) { g.label('Historia'); g.text(f.historia); }
+  if (f.tono) { g.label('Tono'); g.text(f.tono); }
+  if ((f.expresiones || []).length) { g.label('Expresiones suyas'); g.list(f.expresiones); }
+  if ((f.evitar || []).length) { g.label('Qué evitar'); g.list(f.evitar); }
+  if ((f.diferencias || []).length) { g.label('Qué la diferencia'); g.list(f.diferencias); }
+  if ((f.publicos || []).length) { g.label('A quién habla'); g.list(f.publicos); }
+
+  g.heading('Su marca');
+  g.room(150);
+  const cols = (f.marca && f.marca.colores) || DEFAULT_BRAND.colores;
+  cols.forEach((c, i) => {
+    g.ctx.fillStyle = c;
+    g.ctx.fillRect(GUIDE_M + i * 220, g.y, 190, 100);
+    g.ctx.strokeStyle = '#e4e4e4';
+    g.ctx.strokeRect(GUIDE_M + i * 220, g.y, 190, 100);
+    g.ctx.font = `500 20px ${FONT_STACK}`;
+    g.ctx.fillStyle = '#555';
+    g.ctx.fillText(c.toUpperCase(), GUIDE_M + i * 220, g.y + 130);
+  });
+  g.y += 170;
+  g.text(`Letra: ${{ clasica: 'clásica, con serifa', moderna: 'moderna, sin serifa', artesanal: 'artesanal' }[(f.marca && f.marca.letra) || 'moderna']}.`);
+
+  if ((f.productos || []).length || (f.ofertas || []).length) {
+    g.heading('Qué vende');
+    if ((f.productos || []).length) { g.label('Productos y servicios'); g.list(f.productos); }
+    if ((f.ofertas || []).length) { g.label('Ofertas activas'); g.list(f.ofertas); }
+  }
+
+  // The calendar at a glance.
+  g.newPage();
+  g.heading('Calendario');
+  if (!pieces.length) g.text('Aún no hay piezas. Pide un calendario en el Studio y vuelve a descargar la guía.');
+  for (const p of pieces) {
+    g.room(130);
+    g.text(labels.when(p), { size: 21, weight: 700, color: '#555', gap: 0 });
+    g.text(stripHtml(p.tema), { size: 25, weight: 600, gap: 0 });
+    g.text(`${labels.format(p)} · ${labels.status(p)}`, { size: 20, color: '#8a8a8a', gap: 22 });
+  }
+
+  // Each piece with its slides, copy and hashtags.
+  for (const [i, p] of pieces.entries()) {
+    g.newPage();
+    g.text(`PIEZA ${i + 1} DE ${pieces.length} · ${labels.when(p).toUpperCase()}`, { size: 20, weight: 700, color: '#8a8a8a', gap: 8 });
+    g.heading(stripHtml(p.tema), 40);
+    g.text(`${labels.format(p)} · ${labels.status(p)}`, { size: 22, color: '#555', gap: 14 });
+    if (p.objetivo) { g.label('Objetivo'); g.text(p.objetivo); }
+    if (p.angulo) { g.label('Enfoque'); g.text(p.angulo); }
+    if (p.motivoHora) { g.label('Por qué a esa hora'); g.text(p.motivoHora); }
+
+    if ((p.slides || []).length) {
+      const canvases = await renderAllSlides(p.slides, f, p.formato);
+      const perRow = p.formato === 'story' || p.formato === 'reel' ? 4 : Math.min(4, Math.max(2, canvases.length));
+      const gap = 24;
+      const w = Math.floor((GUIDE_W - 2 * GUIDE_M - gap * (perRow - 1)) / perRow);
+      const h = Math.round(canvases[0].height * (w / canvases[0].width));
+      g.y += 10;
+      canvases.forEach((c, k) => {
+        if (k % perRow === 0) { g.room(h + gap); if (k) g.y += h + gap; }
+        g.image(c, GUIDE_M + (k % perRow) * (w + gap), g.y, w);
+      });
+      g.y += h + gap + 10;
+      if (p.formato === 'reel') {
+        g.label('Guion del reel');
+        p.slides.forEach((s, k) => g.text(`${k + 1}. ${s.tag ? s.tag + ' · ' : ''}${stripHtml(s.headline)}${s.body ? ' — ' + stripHtml(s.body) : ''}`, { size: 22, gap: 6 }));
+      }
+    }
+    if (p.caption) { g.label('Texto de la publicación'); g.text(stripHtml(p.caption)); }
+    if ((p.hashtags || []).length) { g.label('Hashtags'); g.text(p.hashtags.join(' '), { color: '#555' }); }
+  }
+
+  const jpegs = await Promise.all(g.pages.map(c => canvasToBytes(c, 'image/jpeg', 0.9)));
+  return buildPDF(jpegs, GUIDE_W, GUIDE_H);
+}

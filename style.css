@@ -164,7 +164,6 @@ textarea { resize: vertical; }
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
 
 /* Preview panel */
 .preview-header {
@@ -761,3 +760,7 @@ main.studio { grid-template-columns: 280px 1fr; align-items: start; }
 .sf-reel .slide { padding-bottom: 7.2rem !important; padding-right: 2.8rem !important; }
 .sf-story .slide { padding-top: 3rem !important; }
 .piece-body { grid-template-columns: minmax(240px, 340px) 1fr; }
+
+/* Sidebar: a company the agent is working on */
+.company-item .working { width: 0.7rem; height: 0.7rem; margin-left: auto; margin-right: 0.4rem; border-radius: 50%; border: 2px solid var(--border); border-top-color: #a89af7; animation: spin 0.8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
