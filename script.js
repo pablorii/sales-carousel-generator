@@ -207,6 +207,10 @@ function getEngine() {
     key: getApiKey(),
     backups: backupConfigs(),
     onBackup: (name) => { modeNote.innerHTML = `Gemini está saturado: está respondiendo <b>${esc(name)}</b> como respaldo.`; },
+    onWait: (secs) => {
+      if (secs) modeNote.innerHTML = `Límite gratuito del modelo alcanzado: sigo en <b>${secs} s</b>. No cierres la página; las piezas se escriben de una en una.`;
+      else updateMode();
+    },
   };
 }
 
@@ -215,7 +219,8 @@ function getEngine() {
 function otherConfig() {
   const base = (localStorage.getItem(OTHER_BASE) || '').trim();
   const model = (localStorage.getItem(OTHER_MODEL) || '').trim();
-  return /^https?:\/\/\S+$/.test(base) && model ? { base, model, key: localStorage.getItem(ENGINES.openai.storage) || '' } : null;
+  if (!/^https?:\/\/\S+$/.test(base) || !model) return null;
+  return { base, model, key: localStorage.getItem(ENGINES.openai.storage) || '', ...(base === OVH_BACKUP.base && !localStorage.getItem(ENGINES.openai.storage) ? { perMinute: OVH_BACKUP.perMinute } : {}) };
 }
 
 // Who answers when Gemini is saturated, in order: your own other model, the

@@ -352,21 +352,60 @@ function canBackUp(err, engine) {
   return true;
 }
 
-// Tries each backup model in order (and each of its models, since free
-// anonymous limits are per model) until one answers.
+// Tries the backup models in order (and each of a backup's models, since
+// free anonymous limits are per model) until one answers. Models that have
+// hit their limit rest; when all of them rest, it waits for the first to be
+// free again instead of failing, up to BACKUP_PATIENCE_MS per request.
+const modelRest = new Map();      // "base model" → time it may be used again
+const modelCalls = new Map();     // "base model" → recent call times
+let BACKUP_PATIENCE_MS = 6 * 60 * 1000;
+
+function modelFreeAt(cfg, model) {
+  const id = `${cfg.base} ${model}`;
+  let at = modelRest.get(id) || 0;
+  if (cfg.perMinute) {
+    const recent = (modelCalls.get(id) || []).filter(t => t > Date.now() - 60000);
+    modelCalls.set(id, recent);
+    if (recent.length >= cfg.perMinute) at = Math.max(at, recent[0] + 60000 + 500);
+  }
+  return at;
+}
+
 async function callBackups(opts, engine, onText) {
+  const deadline = Date.now() + BACKUP_PATIENCE_MS;
   let last;
-  for (const cfg of engine.backups || []) {
-    for (const model of cfg.models || [cfg.model]) {
-      try {
-        const out = await openaiStreamText(opts, { ...cfg, model }, onText);
-        engine.onBackup && engine.provider !== 'openai' && engine.onBackup(cfg.label || model);
-        return out;
-      } catch (err) {
-        last = err;
+  for (;;) {
+    let soonest = Infinity;
+    for (const cfg of engine.backups || []) {
+      for (const model of cfg.models || [cfg.model]) {
+        const freeAt = modelFreeAt(cfg, model);
+        if (freeAt > Date.now()) { soonest = Math.min(soonest, freeAt); continue; }
+        const id = `${cfg.base} ${model}`;
+        modelCalls.set(id, [...(modelCalls.get(id) || []), Date.now()]);
+        try {
+          const out = await openaiStreamText(opts, { ...cfg, model }, onText);
+          engine.onWait && engine.onWait(0);
+          engine.onBackup && engine.provider !== 'openai' && engine.onBackup(cfg.label || model);
+          return out;
+        } catch (err) {
+          last = err;
+          if (err.status === 429 || err.status >= 500) {
+            const rest = (err.retryAfter || 60) * 1000;
+            modelRest.set(id, Date.now() + rest);
+            soonest = Math.min(soonest, Date.now() + rest);
+          } else if (err.status === 0) {
+            soonest = Math.min(soonest, Date.now() + 15000);
+          }
+          // Other errors (wrong model name, bad request): try the next one.
+        }
       }
     }
+    if (soonest === Infinity || soonest > deadline) break;
+    const wait = Math.max(1000, soonest - Date.now());
+    engine.onWait && engine.onWait(Math.ceil(wait / 1000));
+    await new Promise(r => setTimeout(r, wait));
   }
+  engine.onWait && engine.onWait(0);
   throw last || new Error('No hay ningún modelo de respaldo configurado.');
 }
 
@@ -376,6 +415,7 @@ const OVH_BACKUP = {
   label: 'OVHcloud (gratis)',
   base: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1',
   models: ['mistral@latest', 'meta-llama@latest', 'qwen@latest', 'gpt-oss@biggest'],
+  perMinute: 2,
   key: '',
 };
 
@@ -406,7 +446,11 @@ async function openaiStreamText({ system, userText }, cfg, onText) {
     let message = '';
     try { const j = await res.json(); message = j.error?.message || j.message || ''; } catch { /* not JSON */ }
     const text = `El modelo ${cfg.model} respondió con un error (${res.status})${message ? ': ' + message : ''}.`;
-    throw res.status === 429 || res.status >= 500 ? busyError(text, res.status) : new Error(text);
+    const err = res.status === 429 || res.status >= 500 ? busyError(text, res.status) : new Error(text);
+    err.status = res.status;
+    const after = Number(res.headers.get('retry-after'));
+    if (after > 0 && after < 600) err.retryAfter = after;
+    throw err;
   }
   let text = '';
   let finish = null;
@@ -845,6 +889,7 @@ async function writePiece(ficha, item, engine, { onSlide, revision } = {}) {
   let caption  = '';
   let hashtags = [];
   let pending  = '';     // model text not yet split into complete lines
+  let full     = '';     // everything, to rescue answers not one-per-line
   let stopReason = null;
 
   const handleLine = (line) => {
@@ -869,6 +914,7 @@ async function writePiece(ficha, item, engine, { onSlide, revision } = {}) {
     { system: WRITER_SYSTEM, userText: prompt.join('\n'), maxTokens: 8000 },
     engine,
     (chunk) => {
+      full += chunk;
       pending += chunk;
       let nl;
       while ((nl = pending.indexOf('\n')) !== -1) {
@@ -878,6 +924,15 @@ async function writePiece(ficha, item, engine, { onSlide, revision } = {}) {
     },
   ));
   if (pending.trim()) handleLine(pending);
+  // Some models pretty-print each object over several lines, or wrap them in
+  // an array or a {"slides": […]} object: pick out every JSON object instead.
+  if (!slides.length) {
+    for (const obj of jsonObjectsIn(full.replace(/<think>[\s\S]*?<\/think>/g, ''))) {
+      if (Array.isArray(obj.slides)) obj.slides.forEach(sl => handleLine(JSON.stringify(sl)));
+      if (Array.isArray(obj.escenas)) obj.escenas.forEach(sl => handleLine(JSON.stringify(sl)));
+      handleLine(JSON.stringify(obj));
+    }
+  }
 
   if (stopReason === 'refusal') {
     throw new Error('La IA no ha querido generar este contenido. Prueba con otra idea.');
@@ -889,6 +944,32 @@ async function writePiece(ficha, item, engine, { onSlide, revision } = {}) {
     if (i < slides.length - 1) s.cta = null;
   });
   return { slides, caption, hashtags };
+}
+
+// Every top-level JSON object in a text, in order (objects inside arrays
+// count as top level), skipping what doesn't parse.
+function jsonObjectsIn(text) {
+  const out = [];
+  let depth = 0, start = -1, inStr = false, esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { if (depth > 0) inStr = true; continue; }
+    if (ch === '{') { if (depth === 0) start = i; depth++; }
+    else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0) {
+        const obj = parseJsonLine(text.slice(start, i + 1));
+        if (obj) out.push(obj);
+      }
+    }
+  }
+  return out;
 }
 
 // Plain-text version of a piece, used as context when revising it.
